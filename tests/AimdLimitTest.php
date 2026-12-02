@@ -118,17 +118,31 @@ final class AimdLimitTest
     }
 
     /**
+     * Inflight is built as a percentage of the limit (1..200%), so the idle
+     * branch (under half used) is constructed rather than left to chance.
+     *
      * @param positive-int $limit
+     * @param int<1, 200> $inflightPercent
+     * @param int<0, max> $rttMicros
      */
     #[Property(runs: 300)]
-    public function overloadNeverRaisesAndHealthySaturationNeverLowers(int $limit, Sample $sample): void
-    {
+    public function overloadNeverRaisesAndHealthySaturationNeverLowers(
+        int $limit,
+        int $inflightPercent,
+        int $rttMicros,
+        bool $dropped,
+    ): void {
+        $sample = new Sample(
+            rttMicros: $rttMicros,
+            inflight: max(1, intdiv($limit * $inflightPercent, 100)),
+            dropped: $dropped,
+        );
         $next = $this->aimd()->update(limit: $limit, sample: $sample);
-        $overload = $sample->dropped || $sample->rttMicros > self::TIMEOUT_MICROS;
+        $overload = $dropped || $rttMicros > self::TIMEOUT_MICROS;
         $saturated = $sample->inflight * 2 >= $limit;
 
-        Classify::cover($overload, 'overload', 5.0);
-        Classify::cover(!$overload && $saturated, 'saturated', 5.0);
+        Classify::cover($overload, 'overload', 10.0);
+        Classify::cover(!$overload && $saturated, 'saturated', 10.0);
         Classify::cover(!$overload && !$saturated, 'idle', 5.0);
 
         if ($overload) {
@@ -145,17 +159,20 @@ final class AimdLimitTest
     {
         return [
             'limit' => Gen::intBetween(1, 199),
-            'sample' => SampleGenerators::samples(self::TIMEOUT_MICROS),
+            'inflightPercent' => Gen::intBetween(1, 200),
+            'rttMicros' => Gen::intBetween(0, intdiv(3 * self::TIMEOUT_MICROS, 2)),
+            'dropped' => Gen::frequency([[1, Gen::constant(value: true)], [3, Gen::constant(value: false)]]),
         ];
     }
 
-    /** @return iterable<string, array{int, Sample}> */
+    /** @return iterable<string, array{int, int, int, bool}> */
     public static function overloadNeverRaisesAndHealthySaturationNeverLowersExamples(): iterable
     {
-        yield 'drop at the floor' => [1, new Sample(rttMicros: 1, inflight: 1, dropped: true)];
-        yield 'exactly half used' => [10, new Sample(rttMicros: 1, inflight: 5)];
-        yield 'one below half' => [11, new Sample(rttMicros: 1, inflight: 5)];
-        yield 'just over timeout' => [10, new Sample(rttMicros: self::TIMEOUT_MICROS + 1, inflight: 10)];
+        yield 'drop at the floor' => [1, 100, 1, true];
+        yield 'exactly half used' => [10, 50, 1, false];
+        yield 'one below half' => [11, 45, 1, false];
+        yield 'just over timeout' => [10, 100, self::TIMEOUT_MICROS + 1, false];
+        yield 'exactly at timeout is healthy' => [10, 100, self::TIMEOUT_MICROS, false];
     }
 
     private function aimd(): AimdLimit

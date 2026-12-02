@@ -34,16 +34,19 @@ composer require rasuvaeff/concurrency-limits
 ## Использование
 
 ```php
-use Rasuvaeff\Bulkhead\ApcuBulkheadStore;
+use Rasuvaeff\Bulkhead\InMemoryBulkheadStore;
 use Rasuvaeff\ConcurrencyLimits\AdaptiveBulkhead;
 use Rasuvaeff\ConcurrencyLimits\AimdLimit;
 use Rasuvaeff\ConcurrencyLimits\InMemoryLimitStateStore;
 use Rasuvaeff\Duration\Duration;
 
+// Долгоживущий воркер (RoadRunner, Swoole) или CLI-консьюмер: состояние в памяти
+// переживает вызовы. Под PHP-FPM оно сбрасывалось бы в каждом запросе —
+// межпроцессное хранилище состояния в планах (см. «Безопасность»).
 $bulkhead = new AdaptiveBulkhead(
     name: 'payments-api',
     algorithm: new AimdLimit(timeout: Duration::millis(300)),
-    slots: new ApcuBulkheadStore(),
+    slots: new InMemoryBulkheadStore(),
     states: new InMemoryLimitStateStore(),
     lease: Duration::seconds(30),
     isDrop: static fn(\Throwable $e): bool => $e instanceof TimeoutException,
