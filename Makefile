@@ -7,10 +7,10 @@
 DOCKER := $(shell mkdir -p "$(HOME)/.composer-docker")docker run --rm -v "$(PWD)":/app -w /app -v "$(HOME)/.composer-docker":/composer-home -e COMPOSER_HOME=/composer-home composer:2
 DOCKER_HOST := docker run --rm --network host -v "$(PWD)":/app -w /app
 # Integration and mutation need a Redis and ext-apcu/redis/pcntl (the Mutation suite runs
-# tests/Integration too). WITH_REDIS starts a throwaway Redis on port 16379 and removes it
-# when the recipe line ends.
-DOCKER_IT := docker run --rm --network host -v "$(PWD)":/app -w /app -v "$(HOME)/.composer-docker":/composer-home -e COMPOSER_HOME=/composer-home -e REDIS_HOST=127.0.0.1 -e REDIS_PORT=16379 composer:2
-WITH_REDIS := docker rm -f concurrency-limits-redis >/dev/null 2>&1; docker run -d --rm --name concurrency-limits-redis -p 16379:6379 redis:7-alpine >/dev/null && trap 'docker rm -f concurrency-limits-redis >/dev/null' EXIT && sleep 1 &&
+# tests/Integration too). WITH_REDIS starts a throwaway Redis and removes it when the recipe
+# line ends; the PHP container joins its network namespace, so no host port is taken.
+DOCKER_IT := docker run --rm --network container:concurrency-limits-redis -v "$(PWD)":/app -w /app -v "$(HOME)/.composer-docker":/composer-home -e COMPOSER_HOME=/composer-home -e REDIS_HOST=127.0.0.1 -e REDIS_PORT=6379 composer:2
+WITH_REDIS := docker rm -f concurrency-limits-redis >/dev/null 2>&1; docker run -d --rm --name concurrency-limits-redis redis:7-alpine >/dev/null && trap 'docker rm -f concurrency-limits-redis >/dev/null' EXIT && sleep 1 &&
 IT_BOOTSTRAP := apk add --no-cache $$PHPIZE_DEPS >/dev/null && pecl install pcov apcu redis >/dev/null && docker-php-ext-enable pcov apcu redis && docker-php-ext-install pcntl >/dev/null && echo apc.enable_cli=1 > /usr/local/etc/php/conf.d/zz-apcu-cli.ini
 PCOV_BOOTSTRAP := apk add --no-cache $$PHPIZE_DEPS >/dev/null && pecl install pcov >/dev/null && docker-php-ext-enable pcov
 

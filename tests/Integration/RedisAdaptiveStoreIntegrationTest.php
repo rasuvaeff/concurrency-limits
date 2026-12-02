@@ -41,13 +41,15 @@ final class RedisAdaptiveStoreIntegrationTest
 
     private Client $client;
     private RedisAdaptiveStore $store;
+    /** A prefix per test: Infection runs tests in parallel against one Redis. */
+    private string $prefix;
 
     #[BeforeTest]
     public function setUp(): void
     {
         $this->client = RedisClients::predis();
-        $this->client->flushdb();
-        $this->store = new RedisAdaptiveStore(new PredisScriptRunner($this->client), keyPrefix: 'it:');
+        $this->prefix = 'it:' . bin2hex(random_bytes(6)) . ':';
+        $this->store = new RedisAdaptiveStore(new PredisScriptRunner($this->client), keyPrefix: $this->prefix);
     }
 
     public function keysAreHashTaggedAndCarryTtls(): void
@@ -56,8 +58,8 @@ final class RedisAdaptiveStoreIntegrationTest
         $this->store->release('svc', $token, new Sample(rttMicros: 1, inflight: 1), new WindowPolicy(size: 5));
         $this->store->acquire('svc', 2, Duration::seconds(30));
 
-        $slotsTtl = (int) $this->client->pttl('it:{svc}:slots');
-        $stateTtl = (int) $this->client->pttl('it:{svc}:state');
+        $slotsTtl = (int) $this->client->pttl($this->prefix . '{svc}:slots');
+        $stateTtl = (int) $this->client->pttl($this->prefix . '{svc}:state');
         Assert::true($slotsTtl > 29_000 && $slotsTtl <= 30_000, "slots ttl {$slotsTtl}");
         Assert::true($stateTtl > 86_000_000 && $stateTtl <= 86_400_000, "state ttl {$stateTtl}");
     }
@@ -67,7 +69,7 @@ final class RedisAdaptiveStoreIntegrationTest
         $this->store->acquire('svc', 5, Duration::seconds(30));
         $this->store->acquire('svc', 5, Duration::millis(100));
 
-        Assert::true((int) $this->client->pttl('it:{svc}:slots') > 29_000);
+        Assert::true((int) $this->client->pttl($this->prefix . '{svc}:slots') > 29_000);
     }
 
     public function fallsBackToEvalAfterScriptFlush(): void
@@ -89,13 +91,13 @@ final class RedisAdaptiveStoreIntegrationTest
 
         foreach ([1, 2] as $expected) {
             try {
-                $runner->run($script, ['runs'], []);
+                $runner->run($script, [$this->prefix . 'runs'], []);
                 Assert::true(actual: false, message: 'script error swallowed');
             } catch (ServerException $e) {
                 Assert::string($e->getMessage())->contains('Unknown Redis command');
             }
 
-            Assert::same((int) $this->client->get('runs'), $expected);
+            Assert::same((int) $this->client->get($this->prefix . 'runs'), $expected);
         }
     }
 
@@ -129,29 +131,31 @@ final class RedisAdaptiveStoreIntegrationTest
     {
         $policy = new WindowPolicy(size: 10, minDuration: Duration::zero());
 
-        Forks::run(8, static function () use ($policy): void {
+        $prefix = $this->prefix;
+
+        Forks::run(8, static function () use ($policy, $prefix): void {
             $client = RedisClients::predis();
-            $store = new RedisAdaptiveStore(new PredisScriptRunner($client), keyPrefix: 'it:');
+            $store = new RedisAdaptiveStore(new PredisScriptRunner($client), keyPrefix: $prefix);
             for ($i = 0; $i < 150; ++$i) {
                 $admission = $store->acquire('svc', 3, Duration::seconds(30));
                 if ($admission->token === null) {
                     continue;
                 }
-                $client->incr('count:admitted');
-                if ($client->incr('count:active') > 3) {
-                    $client->incr('count:violations');
+                $client->incr($prefix . 'count:admitted');
+                if ($client->incr($prefix . 'count:active') > 3) {
+                    $client->incr($prefix . 'count:violations');
                 }
-                $client->decr('count:active');
+                $client->decr($prefix . 'count:active');
                 if ($store->release('svc', $admission->token, new Sample(rttMicros: 10, inflight: 1), $policy) instanceof \Rasuvaeff\ConcurrencyLimits\ClosedWindow) {
-                    $client->incr('count:closed');
+                    $client->incr($prefix . 'count:closed');
                 }
             }
         });
 
-        $admitted = (int) $this->client->get('count:admitted');
-        Assert::same((int) $this->client->get('count:violations'), 0);
+        $admitted = (int) $this->client->get($prefix . 'count:admitted');
+        Assert::same((int) $this->client->get($prefix . 'count:violations'), 0);
         Assert::true($admitted >= 150);
-        Assert::same((int) $this->client->get('count:closed'), intdiv($admitted, 10));
+        Assert::same((int) $this->client->get($prefix . 'count:closed'), intdiv($admitted, 10));
         Assert::same($this->store->activeCount('svc'), 0);
     }
 

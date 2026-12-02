@@ -33,14 +33,14 @@ final class PhpRedisAdaptiveStoreIntegrationTest
     public function setUp(): void
     {
         $this->client = RedisClients::phpredis();
-        $this->client->flushDB();
-        $this->store = new RedisAdaptiveStore(new PhpRedisScriptRunner($this->client), keyPrefix: 'it:');
+        // A prefix per test: Infection runs tests in parallel against one Redis.
+        $this->store = new RedisAdaptiveStore(new PhpRedisScriptRunner($this->client), keyPrefix: 'it:' . bin2hex(random_bytes(6)) . ':');
     }
 
     public function nilBecomesNull(): void
     {
-        Assert::null((new PhpRedisScriptRunner($this->client))->run("return redis.call('GET', KEYS[1])", ['missing'], []));
-        Assert::same((new PhpRedisScriptRunner($this->client))->run("return {1, redis.call('GET', KEYS[1]), 2}", ['missing'], []), [1, null, 2]);
+        Assert::null((new PhpRedisScriptRunner($this->client))->run("return redis.call('GET', KEYS[1])", ['it:missing:' . bin2hex(random_bytes(6))], []));
+        Assert::same((new PhpRedisScriptRunner($this->client))->run("return {1, redis.call('GET', KEYS[1]), 2}", ['it:missing:' . bin2hex(random_bytes(6))], []), [1, null, 2]);
     }
 
     public function fallsBackToEvalAfterScriptFlush(): void

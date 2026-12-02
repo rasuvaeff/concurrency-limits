@@ -61,19 +61,19 @@ final class ApcuAdaptiveStoreIntegrationTest
     }
 
     /**
-     * Two attempts with a 50 ms pause each: ~100 ms. A third attempt or a
-     * missing pause moves it out of [95, 145) ms.
+     * One attempt with a 200 ms pause: ~200 ms. A second attempt (~400 ms) or
+     * a missing pause (~0 ms) leaves [190, 350) ms, with room for a loaded host.
      */
     public function busyLockSpinsForItsBudget(): void
     {
-        $store = new ApcuAdaptiveStore(keyPrefix: 'it:', lockMaxAttempts: 2, lockRetryMicros: 50_000);
+        $store = new ApcuAdaptiveStore(keyPrefix: 'it:', lockMaxAttempts: 1, lockRetryMicros: 200_000);
         apcu_add('it:lock:svc', true, 10);
 
         $started = hrtime(as_number: true);
         $store->acquire('svc', 5, Duration::seconds(30));
         $elapsedMillis = intdiv(hrtime(as_number: true) - $started, 1_000_000);
 
-        Assert::true($elapsedMillis >= 95 && $elapsedMillis < 145, "spun {$elapsedMillis} ms");
+        Assert::true($elapsedMillis >= 190 && $elapsedMillis < 350, "spun {$elapsedMillis} ms");
     }
 
     public function stateKeyCannotCollideWithALockKey(): void
@@ -102,7 +102,9 @@ final class ApcuAdaptiveStoreIntegrationTest
      */
     public function workersShareSlotsAndWindowsAtomically(): void
     {
-        $store = new ApcuAdaptiveStore(keyPrefix: 'it:');
+        // A generous spin budget: a release that gives up on the lock drops its
+        // sample, which would break the exact window count under a loaded host.
+        $store = new ApcuAdaptiveStore(keyPrefix: 'it:', lockMaxAttempts: 10_000, lockRetryMicros: 100);
         $policy = new WindowPolicy(size: 10, minDuration: Duration::zero());
         foreach (['active', 'violations', 'admitted', 'closed'] as $counter) {
             apcu_store("count:{$counter}", 0);

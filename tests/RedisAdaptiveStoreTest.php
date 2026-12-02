@@ -197,6 +197,7 @@ final class RedisAdaptiveStoreTest
         yield 'long rtt nil' => [4, null];
         yield 'long sum missing' => [6, null];
         yield 'baseline negative' => [1, '-5'];
+        yield 'baseline empty' => [1, ''];
     }
 
     public function nilLimitFieldMeansNeverPublished(): void

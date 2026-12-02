@@ -105,6 +105,9 @@ make release-check
   ext-apcu/redis/pcntl: "not checked" must not look like "passed". Infection
   runs the `Mutation` suite (Unit + Integration), so `make mutation` and CI's
   coverage job need both; `make integration` starts a throwaway Redis.
+- **Integration tests share one Redis with parallel Infection workers.** Every
+  Redis test uses a random key prefix and never `FLUSHDB`: a sibling's flush
+  once failed unrelated tests and counted three surviving mutants as killed.
 - Generators for property tests live in `tests/Support/*Generators.php` as
   `public static` methods (a `private static` helper turns rector red on
   release-check).
