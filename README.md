@@ -218,6 +218,10 @@ documented public API.
 | Script | Shows | Needs server? |
 |---|---|---|
 | `basic.php` | AIMD under a simulated clock: grows while healthy, shrinks when latency passes the timeout, grows back | no |
+| `overload.php` | AIMD, Vegas and Gradient2 side by side through a capacity drop and recovery of a simulated downstream | no |
+| `middleware.php` | `LoadSheddingMiddleware`: 200 with a free slot, 503 + `Retry-After` when full | no |
+| `apcu.php` | Two bulkheads sharing slots and the limit through APCu, as two FPM workers would | no (needs `ext-apcu`) |
+| `redis.php` | Cluster-wide limit in Redis via predis; `LimitObserver` prints each change | yes |
 
 ## Development
 
