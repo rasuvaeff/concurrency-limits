@@ -190,6 +190,24 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.mutation == 'true') }}
     runs-on: ubuntu-latest
 
+    # tests/Integration runs the Redis Lua scripts and the APCu store for real;
+    # it fails, rather than skips, without them.
+    services:
+      redis:
+        # Digest-pinned for reproducible CI. Bump deliberately.
+        image: redis@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99 # redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: '6379'
+
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -201,7 +219,8 @@ jobs:
         with:
           php-version: '8.4'
           coverage: pcov
-          extensions: mbstring
+          extensions: mbstring, apcu, pcntl, redis
+          ini-values: apc.enable_cli=1
           tools: composer:v2
 
       - name: Resolve the Composer cache directory
@@ -236,6 +255,9 @@ jobs:
         with:
           path: build/property-db
           key: property-db-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Integration tests
+        run: vendor/bin/testo --suite=Integration
 
       - name: Mutation testing
         run: composer mutation

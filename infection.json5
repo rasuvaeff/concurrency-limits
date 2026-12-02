@@ -11,7 +11,11 @@
     // Unit only: every package declares a Benchmarks suite (testo.php), and Infection's initial
     // test run would execute it. A timing-sensitive benchmark fails under host load and aborts
     // the whole mutation run (result, 2026-11-03). Benchmarks mutate nothing and kill nothing.
-    "testFrameworkOptions": "--suite=Unit",
+    // Here the suite is Mutation = Unit + Integration (testo.php): ApcuAdaptiveStore and the
+    // Redis runners run only against real APCu/Redis, and Unit alone left 88 of them Not
+    // Covered (2026-12-02). Needs REDIS_HOST and ext-apcu/redis/pcntl — CI's coverage job and
+    // `make mutation` provide both.
+    "testFrameworkOptions": "--suite=Mutation",
     "minMsi": 85,
     "mutators": {
         "@default": true,

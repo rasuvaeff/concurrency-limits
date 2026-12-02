@@ -1,0 +1,30 @@
+{
+    "symbol-whitelist": [
+        "apcu_add",
+        "apcu_delete",
+        "apcu_enabled",
+        "apcu_fetch",
+        "apcu_store",
+        "Predis\\ClientInterface",
+        "Predis\\Response\\ServerException",
+        "Psr\\Http\\Message\\ResponseFactoryInterface",
+        "Psr\\Http\\Message\\ResponseInterface",
+        "Psr\\Http\\Message\\ServerRequestInterface",
+        "Psr\\Http\\Server\\MiddlewareInterface",
+        "Psr\\Http\\Server\\RequestHandlerInterface",
+        "Redis"
+    ],
+    "php-core-extensions": [
+        "Core",
+        "date",
+        "json",
+        "hash",
+        "pcre",
+        "Phar",
+        "Reflection",
+        "SPL",
+        "random",
+        "standard"
+    ],
+    "scan-files": []
+}

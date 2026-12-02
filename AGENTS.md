@@ -6,11 +6,13 @@ Guidance for AI agents working on this package. Read before changing code.
 
 `rasuvaeff/concurrency-limits` (namespace `Rasuvaeff\ConcurrencyLimits`) is an
 adaptive concurrency limiter: `AdaptiveBulkhead` implements
-`Rasuvaeff\Bulkhead\Bulkhead`, counts slots in any `BulkheadStore` from
-`rasuvaeff/bulkhead` under a limit that a `LimitAlgorithm` (`AimdLimit`, `VegasLimit`,
-`Gradient2Limit` — ports of Netflix concurrency-limits) moves after every closed `SampleWindow`. The
-limit and window live in a `LimitStateStore` (`InMemoryLimitStateStore` so
-far). Plan and roadmap: `_plans/CONCURRENCY-LIMITS-PACKAGE-PLAN.md` in the
+`Rasuvaeff\Bulkhead\Bulkhead` and keeps slots, the open window and the limit
+estimate of each name together in an `AdaptiveStore` (`InMemoryAdaptiveStore`,
+`ApcuAdaptiveStore`, `RedisAdaptiveStore` — one Lua script per operation, two
+round trips per call). The caller whose sample closes a window applies a
+`LimitAlgorithm` (`AimdLimit`, `VegasLimit`, `Gradient2Limit` — ports of
+Netflix concurrency-limits) and publishes the result with a version check.
+`LoadSheddingMiddleware` is the PSR-15 front. Plan and roadmap: `_plans/CONCURRENCY-LIMITS-PACKAGE-PLAN.md` in the
 monorepo.
 
 ## Golden rules
@@ -84,9 +86,25 @@ make release-check
 - **No `new` in promoted-parameter defaults** (`?SampleWindow $window = null`,
   then `?? new SampleWindow()`): roave's BC check cannot evaluate them and the
   required `Backward compatibility` check stays red.
-- **Time is one injected `\Closure(): int` in microseconds**, for both round
-  trips and window bounds. Tests use `tests/Support/FakeClock`; never `usleep`
-  in tests (the Windows runner returns early).
+- **Two clocks, both microseconds.** Round trips: the bulkhead's `clock`
+  (`hrtime()`). Window time and leases: the store's — `hrtime()` for InMemory
+  and APCu (monotonic host-wide), Redis `TIME` for Redis, because `hrtime()`
+  cannot be compared across hosts. Unit tests pass one `tests/Support/FakeClock`
+  to both; never `usleep` in Unit tests (the Windows runner returns early).
+- **The Redis Lua mirrors `Internal\StoreRecord`.** Change one, change the
+  other: the same `StoreCommand` model (`tests/Support`) checks InMemory in Unit
+  and Redis in Integration, and that differential run is what catches drift.
+  Floats travel as strings end to end (`%.17g` from PHP, never `tonumber` in
+  Lua: Lua truncates a number in a reply). Concatenated heredocs end without a
+  newline — put `"\n"` between Lua fragments (`endlocal` once shipped green
+  through every Unit test).
+- **Replies are checked, not coerced.** `RedisAdaptiveStore` throws
+  `UnexpectedValueException` on a garbled reply instead of clamping it to a
+  plausible limit or version.
+- **tests/Integration fails, never skips**, without Redis (`REDIS_HOST`) and
+  ext-apcu/redis/pcntl: "not checked" must not look like "passed". Infection
+  runs the `Mutation` suite (Unit + Integration), so `make mutation` and CI's
+  coverage job need both; `make integration` starts a throwaway Redis.
 - Generators for property tests live in `tests/Support/*Generators.php` as
   `public static` methods (a `private static` helper turns rector red on
   release-check).

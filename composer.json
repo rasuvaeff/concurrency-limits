@@ -32,6 +32,10 @@
         "friendsofphp/php-cs-fixer": "^3.95",
         "infection/infection": "^0.35",
         "maglnet/composer-require-checker": "^4.17",
+        "nyholm/psr7": "^1.8",
+        "predis/predis": "^2.2 || ^3.0",
+        "psr/http-factory": "^1.0",
+        "psr/http-server-middleware": "^1.0",
         "rasuvaeff/property-testing-testo": "^1.0",
         "rasuvaeff/rector-named-literals": "^1.0",
         "rasuvaeff/resilience": "^0.3",
@@ -40,6 +44,12 @@
         "testo/bridge-infection": "^0.1.6",
         "testo/testo": "^0.10.25",
         "vimeo/psalm": "^7.11"
+    },
+    "suggest": {
+        "ext-apcu": "Required to use ApcuAdaptiveStore (one limit per host, shared by PHP-FPM workers)",
+        "ext-redis": "Required to use RedisAdaptiveStore via PhpRedisScriptRunner",
+        "predis/predis": "Required to use RedisAdaptiveStore via PredisScriptRunner (^2.2, pure-PHP alternative to ext-redis)",
+        "psr/http-server-middleware": "Required to use LoadSheddingMiddleware (with any PSR-17 response factory)"
     },
     "autoload": {
         "psr-4": {

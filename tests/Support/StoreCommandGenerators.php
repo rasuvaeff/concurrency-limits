@@ -1,0 +1,60 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Rasuvaeff\ConcurrencyLimits\Tests\Support;
+
+use Rasuvaeff\PropertyTesting\ArbitraryInterface;
+use Rasuvaeff\PropertyTesting\Gen;
+use Rasuvaeff\PropertyTesting\StateMachine\CommandSequence;
+
+final class StoreCommandGenerators
+{
+    /**
+     * @param bool $canAdvance false for stores on a clock the test cannot move (Redis)
+     */
+    public static function sequence(bool $canAdvance, int $minDurationMicros, int $maxLength = 40): ArbitraryInterface
+    {
+        $commands = [
+            Gen::map(
+                Gen::frequency([[3, Gen::constant(60_000_000)], [1, Gen::intBetween(1, 2_000)]]),
+                static fn(int $lease): StoreCommand => new StoreCommand(StoreAction::Acquire, $canAdvance ? $lease : 60_000_000),
+            ),
+            Gen::map(
+                Gen::tuple(Gen::intBetween(0, 50), Gen::frequency([[1, Gen::constant(null)], [2, Gen::constant(value: false)], [1, Gen::constant(value: true)]])),
+                static fn(array $pick): StoreCommand => new StoreCommand(StoreAction::Release, $pick[0], $pick[1]),
+            ),
+            Gen::map(
+                Gen::tuple(Gen::intBetween(1, 6), Gen::bool()),
+                static fn(array $publish): StoreCommand => new StoreCommand(StoreAction::Publish, $publish[0], $publish[1]),
+            ),
+        ];
+
+        if ($canAdvance) {
+            $commands[] = Gen::map(
+                Gen::intBetween(1, 1_500),
+                static fn(int $micros): StoreCommand => new StoreCommand(StoreAction::Advance, $micros),
+            );
+        }
+
+        return Gen::commands(
+            new StoreModel(canAdvance: $canAdvance, minDurationMicros: $minDurationMicros),
+            $commands,
+            minLength: 1,
+            maxLength: $maxLength,
+        );
+    }
+
+    public static function finalModel(CommandSequence $sequence): StoreModel
+    {
+        $model = $sequence->initialModel;
+        \assert($model instanceof StoreModel);
+
+        foreach ($sequence->commands as $command) {
+            \assert($command instanceof StoreCommand);
+            $model = $command->nextState($model);
+        }
+
+        return $model;
+    }
+}

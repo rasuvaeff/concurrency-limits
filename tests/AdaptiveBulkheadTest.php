@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace Rasuvaeff\ConcurrencyLimits\Tests;
 
 use Rasuvaeff\Bulkhead\BulkheadFullException;
-use Rasuvaeff\Bulkhead\InMemoryBulkheadStore;
 use Rasuvaeff\ConcurrencyLimits\AdaptiveBulkhead;
 use Rasuvaeff\ConcurrencyLimits\AimdLimit;
-use Rasuvaeff\ConcurrencyLimits\InMemoryLimitStateStore;
+use Rasuvaeff\ConcurrencyLimits\LimitEstimate;
+use Rasuvaeff\ConcurrencyLimits\Sample;
 use Rasuvaeff\ConcurrencyLimits\Tests\Support\FakeClock;
+use Rasuvaeff\ConcurrencyLimits\Tests\Support\RecordingObserver;
+use Rasuvaeff\ConcurrencyLimits\Tests\Support\RecordingStore;
 use Rasuvaeff\ConcurrencyLimits\WindowPolicy;
 use Rasuvaeff\Duration\Duration;
 use Rasuvaeff\PropertyTesting\ArbitraryInterface;
@@ -30,15 +32,13 @@ final class AdaptiveBulkheadTest
     private const int LEASE_MICROS = 10_000_000;
 
     private FakeClock $clock;
-    private InMemoryBulkheadStore $slots;
-    private InMemoryLimitStateStore $states;
+    private RecordingStore $store;
 
     #[BeforeTest]
     public function setUp(): void
     {
         $this->clock = new FakeClock();
-        $this->slots = new InMemoryBulkheadStore();
-        $this->states = new InMemoryLimitStateStore();
+        $this->store = new RecordingStore($this->clock);
     }
 
     public function returnsCallbackResultAndReleasesSlot(): void
@@ -46,7 +46,7 @@ final class AdaptiveBulkheadTest
         $bulkhead = $this->bulkhead();
 
         Assert::same($bulkhead->call(static fn(): int => 42), 42);
-        Assert::same($this->slots->activeCount('svc'), 0);
+        Assert::same($this->store->activeCount('svc'), 0);
         Assert::same($bulkhead->name(), 'svc');
     }
 
@@ -61,7 +61,7 @@ final class AdaptiveBulkheadTest
     public function availableSlotsSubtractsHeldSlots(): void
     {
         $bulkhead = $this->bulkhead(initialLimit: 3);
-        $this->slots->tryAcquire('svc', 10, Duration::seconds(1));
+        $this->store->hold(initialLimit: 10);
 
         Assert::same($bulkhead->availableSlots(), 2);
     }
@@ -69,8 +69,8 @@ final class AdaptiveBulkheadTest
     public function availableSlotsNeverNegative(): void
     {
         $bulkhead = $this->bulkhead(initialLimit: 1);
-        $this->slots->tryAcquire('svc', 10, Duration::seconds(1));
-        $this->slots->tryAcquire('svc', 10, Duration::seconds(1));
+        $this->store->hold(initialLimit: 10);
+        $this->store->hold(initialLimit: 10);
 
         Assert::same($bulkhead->availableSlots(), 0);
     }
@@ -78,7 +78,7 @@ final class AdaptiveBulkheadTest
     public function rejectsWhenLimitIsTaken(): void
     {
         $bulkhead = $this->bulkhead(initialLimit: 1);
-        $this->slots->tryAcquire('svc', 1, Duration::seconds(1));
+        $this->store->hold(initialLimit: 1);
 
         try {
             $bulkhead->call(static fn(): int => 1);
@@ -90,7 +90,7 @@ final class AdaptiveBulkheadTest
             Assert::same($e->lease?->toMicros(), self::LEASE_MICROS);
         }
 
-        Assert::null($this->states->get('svc'));
+        Assert::same($this->store->released, []);
     }
 
     public function releasesSlotWhenCallbackThrows(): void
@@ -103,38 +103,31 @@ final class AdaptiveBulkheadTest
             Assert::same($e->getMessage(), 'boom');
         }
 
-        Assert::same($this->slots->activeCount('svc'), 0);
+        Assert::same($this->store->activeCount('svc'), 0);
     }
 
     public function successRecordsSampleWithRoundTripAndInflight(): void
     {
         $bulkhead = $this->bulkhead();
-        $this->slots->tryAcquire('svc', 10, Duration::seconds(1));
+        $this->store->hold(initialLimit: 10);
 
         $bulkhead->call(fn(): null => $this->clock->advance(250));
 
-        $window = $this->states->get('svc')?->window;
-        Assert::same($window?->count, 1);
-        Assert::same($window?->rttSumMicros, 250);
-        Assert::same($window?->maxInflight, 2);
-        Assert::false($window?->dropped ?? true);
-        Assert::same($window?->startedAtMicros, $this->clock->now());
+        Assert::equals($this->store->released, [new Sample(rttMicros: 250, inflight: 2)]);
     }
 
     public function loneCallSeesInflightOfOneAndInstantCallZeroRoundTrip(): void
     {
         $this->bulkhead()->call(static fn(): int => 1);
 
-        $window = $this->states->get('svc')?->window;
-        Assert::same($window?->maxInflight, 1);
-        Assert::same($window?->rttSumMicros, 0);
+        Assert::equals($this->store->released, [new Sample(rttMicros: 0, inflight: 1)]);
     }
 
     public function clockSteppingBackRecordsZeroRoundTrip(): void
     {
         $this->bulkhead()->call(fn(): null => $this->clock->advance(-500));
 
-        Assert::same($this->states->get('svc')?->window->rttSumMicros, 0);
+        Assert::equals($this->store->released, [new Sample(rttMicros: 0, inflight: 1)]);
     }
 
     public function exceptionThatIsNotOverloadRecordsNothing(): void
@@ -143,16 +136,17 @@ final class AdaptiveBulkheadTest
 
         $this->callThrowing($bulkhead, new \DomainException('invalid'));
 
-        Assert::null($this->states->get('svc'));
+        Assert::same($this->store->released, [null]);
+        Assert::same($this->store->activeCount('svc'), 0);
     }
 
     public function overloadExceptionRecordsDroppedSample(): void
     {
         $bulkhead = $this->bulkhead(isDrop: static fn(\Throwable $e): bool => $e instanceof \RuntimeException);
 
-        $this->callThrowing($bulkhead, new \RuntimeException('timeout'));
+        $this->callThrowing($bulkhead, new \RuntimeException('timeout'), advance: 30);
 
-        Assert::true($this->states->get('svc')?->window->dropped ?? false);
+        Assert::equals($this->store->released, [new Sample(rttMicros: 30, inflight: 1, dropped: true)]);
     }
 
     public function callOutlivingLeaseCountsAsDropWithRealRoundTrip(): void
@@ -161,9 +155,7 @@ final class AdaptiveBulkheadTest
 
         $bulkhead->call(fn(): null => $this->clock->advance(self::LEASE_MICROS));
 
-        $window = $this->states->get('svc')?->window;
-        Assert::true($window?->dropped ?? false);
-        Assert::same($window?->rttSumMicros, self::LEASE_MICROS);
+        Assert::equals($this->store->released, [new Sample(rttMicros: self::LEASE_MICROS, inflight: 1, dropped: true)]);
     }
 
     public function callJustUnderLeaseIsNotDropped(): void
@@ -172,7 +164,7 @@ final class AdaptiveBulkheadTest
 
         $bulkhead->call(fn(): null => $this->clock->advance(self::LEASE_MICROS - 1));
 
-        Assert::false($this->states->get('svc')?->window->dropped ?? true);
+        Assert::equals($this->store->released, [new Sample(rttMicros: self::LEASE_MICROS - 1, inflight: 1)]);
     }
 
     public function failingCallOutlivingLeaseCountsAsDrop(): void
@@ -181,7 +173,7 @@ final class AdaptiveBulkheadTest
 
         $this->callThrowing($bulkhead, new \DomainException('late'), advance: self::LEASE_MICROS);
 
-        Assert::true($this->states->get('svc')?->window->dropped ?? false);
+        Assert::equals($this->store->released, [new Sample(rttMicros: self::LEASE_MICROS, inflight: 1, dropped: true)]);
     }
 
     public function dropsShrinkAndSaturationGrowsTheLimit(): void
@@ -191,21 +183,19 @@ final class AdaptiveBulkheadTest
         $this->callThrowing($bulkhead, new \RuntimeException('overload'));
         Assert::same($bulkhead->limit(), 9);
 
-        $hold = [];
         for ($i = 0; $i < 5; ++$i) {
-            $hold[] = $this->slots->tryAcquire('svc', 100, Duration::seconds(1));
+            $this->store->hold();
         }
         $bulkhead->call(static fn(): int => 1);
 
         Assert::same($bulkhead->limit(), 10);
-        Assert::same(count($hold), 5);
     }
 
     public function newLimitIsEnforcedOnNextCall(): void
     {
         $bulkhead = $this->bulkhead(initialLimit: 2, isDrop: static fn(\Throwable $e): bool => true, windowSize: 1);
         $this->callThrowing($bulkhead, new \RuntimeException('overload'));
-        $this->slots->tryAcquire('svc', 10, Duration::seconds(1));
+        $this->store->hold(initialLimit: 10);
 
         Expect::exception(BulkheadFullException::class)->withMessage('Bulkhead "svc" is full (max 1 concurrent)');
 
@@ -217,20 +207,20 @@ final class AdaptiveBulkheadTest
         $bulkhead = new AdaptiveBulkhead(
             name: 'svc',
             algorithm: new AimdLimit(timeout: Duration::seconds(1)),
-            slots: $this->slots,
-            states: $this->states,
+            store: $this->store,
             lease: Duration::seconds(10),
         );
 
-        $before = intdiv(hrtime(as_number: true), 1_000);
-        $bulkhead->call(static fn(): int => 1);
-        $after = intdiv(hrtime(as_number: true), 1_000);
+        $before = hrtime(as_number: true);
+        $bulkhead->call(static function (): void {
+            $until = hrtime(as_number: true) + 2_100_000;
+            while (hrtime(as_number: true) < $until);
+        });
+        $elapsed = intdiv(hrtime(as_number: true) - $before, 1_000) + 1;
 
-        $window = $this->states->get('svc')?->window;
-        Assert::same($window?->count, 1);
-        Assert::true(($window?->startedAtMicros ?? 0) >= $before);
-        Assert::true(($window?->startedAtMicros ?? PHP_INT_MAX) <= $after);
-        Assert::false($window?->dropped ?? true);
+        $rtt = $this->store->released[0]?->rttMicros ?? -1;
+        Assert::true($rtt >= 2_099, "round trip {$rtt}");
+        Assert::true($rtt <= $elapsed, "round trip {$rtt} above {$elapsed}");
     }
 
     public function defaultWindowWaitsForTenSamples(): void
@@ -238,8 +228,7 @@ final class AdaptiveBulkheadTest
         $bulkhead = new AdaptiveBulkhead(
             name: 'svc',
             algorithm: new AimdLimit(timeout: Duration::seconds(1), initialLimit: 5),
-            slots: $this->slots,
-            states: $this->states,
+            store: $this->store,
             lease: Duration::seconds(10),
             isDrop: static fn(\Throwable $e): bool => true,
             clock: $this->clock->now(...),
@@ -260,12 +249,52 @@ final class AdaptiveBulkheadTest
         $pipeline = Pipeline::for('svc')->bulkhead($bulkhead)->build();
 
         Assert::same($pipeline->call(static fn(): string => 'ok'), 'ok');
-        Assert::same($this->states->get('svc')?->window->count, 1);
+        Assert::same(\count($this->store->released), 1);
 
-        $this->slots->tryAcquire('svc', 1, Duration::seconds(1));
+        $this->store->hold(initialLimit: 1);
         Expect::exception(BulkheadFullException::class);
 
         $pipeline->call(static fn(): string => 'never');
+    }
+
+    public function observerHearsOnlyChangesOfTheEnforcedLimit(): void
+    {
+        $observer = new RecordingObserver();
+        $bulkhead = $this->bulkhead(initialLimit: 10, isDrop: static fn(\Throwable $e): bool => true, windowSize: 1, observer: $observer);
+
+        $this->callThrowing($bulkhead, new \RuntimeException('overload'));
+        $bulkhead->call(static fn(): int => 1);
+
+        Assert::same($observer->changes, [['svc', 10, 9]]);
+        Assert::same(\count($this->store->published), 2);
+    }
+
+    public function lostPublishRaceIsReappliedToTheWinningEstimate(): void
+    {
+        $bulkhead = $this->bulkhead(initialLimit: 10, isDrop: static fn(\Throwable $e): bool => true, windowSize: 1);
+        $this->store->conflictsToSimulate = 2;
+
+        $this->callThrowing($bulkhead, new \RuntimeException('overload'));
+
+        Assert::equals($this->store->published, [
+            new LimitEstimate(limit: 9.0),
+            new LimitEstimate(limit: 45.0),
+            new LimitEstimate(limit: 45.0),
+        ]);
+        Assert::same($bulkhead->limit(), 45);
+    }
+
+    public function windowThatLosesEveryRaceIsDropped(): void
+    {
+        $observer = new RecordingObserver();
+        $bulkhead = $this->bulkhead(initialLimit: 10, isDrop: static fn(\Throwable $e): bool => true, windowSize: 1, observer: $observer);
+        $this->store->conflictsToSimulate = 3;
+
+        $this->callThrowing($bulkhead, new \RuntimeException('overload'));
+
+        Assert::same(\count($this->store->published), 3);
+        Assert::same($bulkhead->limit(), 10);
+        Assert::same($observer->changes, []);
     }
 
     #[DataProvider('invalidNameProvider')]
@@ -276,8 +305,7 @@ final class AdaptiveBulkheadTest
         new AdaptiveBulkhead(
             name: $name,
             algorithm: new AimdLimit(timeout: Duration::seconds(1)),
-            slots: $this->slots,
-            states: $this->states,
+            store: $this->store,
             lease: Duration::seconds(1),
         );
     }
@@ -294,8 +322,7 @@ final class AdaptiveBulkheadTest
         $bulkhead = new AdaptiveBulkhead(
             name: 'Az09_.:-',
             algorithm: new AimdLimit(timeout: Duration::seconds(1)),
-            slots: $this->slots,
-            states: $this->states,
+            store: $this->store,
             lease: Duration::seconds(1),
         );
 
@@ -309,8 +336,7 @@ final class AdaptiveBulkheadTest
         new AdaptiveBulkhead(
             name: 'svc',
             algorithm: new AimdLimit(timeout: Duration::seconds(1)),
-            slots: $this->slots,
-            states: $this->states,
+            store: $this->store,
             lease: Duration::zero(),
         );
     }
@@ -332,7 +358,7 @@ final class AdaptiveBulkheadTest
             }
 
             Assert::true($bulkhead->limit() >= 2 && $bulkhead->limit() <= 5);
-            Assert::same($this->slots->activeCount('svc'), 0);
+            Assert::same($this->store->activeCount('svc'), 0);
         }
     }
 
@@ -351,6 +377,7 @@ final class AdaptiveBulkheadTest
         int $maxLimit = 200,
         ?\Closure $isDrop = null,
         int $windowSize = 100,
+        ?RecordingObserver $observer = null,
     ): AdaptiveBulkhead {
         return new AdaptiveBulkhead(
             name: 'svc',
@@ -360,12 +387,12 @@ final class AdaptiveBulkheadTest
                 minLimit: $minLimit,
                 maxLimit: $maxLimit,
             ),
-            slots: $this->slots,
-            states: $this->states,
+            store: $this->store,
             lease: Duration::micros(self::LEASE_MICROS),
             window: new WindowPolicy(size: $windowSize, minDuration: Duration::zero()),
             isDrop: $isDrop,
             clock: $this->clock->now(...),
+            observer: $observer,
         );
     }
 

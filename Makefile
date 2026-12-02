@@ -6,9 +6,15 @@
 # `$(shell)` keeps DOCKER a single command that composes in any recipe.
 DOCKER := $(shell mkdir -p "$(HOME)/.composer-docker")docker run --rm -v "$(PWD)":/app -w /app -v "$(HOME)/.composer-docker":/composer-home -e COMPOSER_HOME=/composer-home composer:2
 DOCKER_HOST := docker run --rm --network host -v "$(PWD)":/app -w /app
+# Integration and mutation need a Redis and ext-apcu/redis/pcntl (the Mutation suite runs
+# tests/Integration too). WITH_REDIS starts a throwaway Redis on port 16379 and removes it
+# when the recipe line ends.
+DOCKER_IT := docker run --rm --network host -v "$(PWD)":/app -w /app -v "$(HOME)/.composer-docker":/composer-home -e COMPOSER_HOME=/composer-home -e REDIS_HOST=127.0.0.1 -e REDIS_PORT=16379 composer:2
+WITH_REDIS := docker rm -f concurrency-limits-redis >/dev/null 2>&1; docker run -d --rm --name concurrency-limits-redis -p 16379:6379 redis:7-alpine >/dev/null && trap 'docker rm -f concurrency-limits-redis >/dev/null' EXIT && sleep 1 &&
+IT_BOOTSTRAP := apk add --no-cache $$PHPIZE_DEPS >/dev/null && pecl install pcov apcu redis >/dev/null && docker-php-ext-enable pcov apcu redis && docker-php-ext-install pcntl >/dev/null && echo apc.enable_cli=1 > /usr/local/etc/php/conf.d/zz-apcu-cli.ini
 PCOV_BOOTSTRAP := apk add --no-cache $$PHPIZE_DEPS >/dev/null && pecl install pcov >/dev/null && docker-php-ext-enable pcov
 
-.PHONY: bench build cs cs-fix psalm test mutation rector rector-fix install normalize require-checker \
+.PHONY: bench build cs cs-fix psalm test mutation integration rector rector-fix install normalize require-checker \
        test-coverage test-coverage-ci update-deps release-check bc-check audit-package help
 
 install:
@@ -39,7 +45,10 @@ test-coverage-ci:
 	$(DOCKER) sh -lc '$(PCOV_BOOTSTRAP) && composer test:coverage:ci'
 
 mutation:
-	$(DOCKER) sh -lc '$(PCOV_BOOTSTRAP) && composer mutation'
+	$(WITH_REDIS) $(DOCKER_IT) sh -lc '$(IT_BOOTSTRAP) && composer mutation'
+
+integration:
+	$(WITH_REDIS) $(DOCKER_IT) sh -lc '$(IT_BOOTSTRAP) && vendor/bin/testo --suite=Integration'
 
 rector:
 	$(DOCKER) composer rector

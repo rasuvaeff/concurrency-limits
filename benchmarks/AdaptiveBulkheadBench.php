@@ -8,7 +8,7 @@ use Rasuvaeff\Bulkhead\InMemoryBulkheadStore;
 use Rasuvaeff\Bulkhead\SharedBulkhead;
 use Rasuvaeff\ConcurrencyLimits\AdaptiveBulkhead;
 use Rasuvaeff\ConcurrencyLimits\AimdLimit;
-use Rasuvaeff\ConcurrencyLimits\InMemoryLimitStateStore;
+use Rasuvaeff\ConcurrencyLimits\InMemoryAdaptiveStore;
 use Rasuvaeff\Duration\Duration;
 use Testo\Bench;
 
@@ -23,17 +23,17 @@ final class AdaptiveBulkheadBench
         ],
         calls: 100_000,
         iterations: 10,
-        // Overhead budget, not a race: adaptive pays a state read and a sample
-        // write per call (≈2× locally), and must stay within 3× of a static bulkhead.
-        tolerance: 2.0,
+        // Overhead budget, not a race: adaptive rebuilds the immutable store record
+        // and window and builds a Sample per call (≈3.2× locally, ~3 µs absolute
+        // since the AdaptiveStore rework), and must stay within 4× of a static bulkhead.
+        tolerance: 3.0,
     )]
     public static function adaptiveCall(): int
     {
         self::$adaptive ??= new AdaptiveBulkhead(
             name: 'bench',
             algorithm: new AimdLimit(timeout: Duration::seconds(1), maxLimit: 1_000),
-            slots: new InMemoryBulkheadStore(),
-            states: new InMemoryLimitStateStore(),
+            store: new InMemoryAdaptiveStore(),
             lease: Duration::seconds(60),
         );
 

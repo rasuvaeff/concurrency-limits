@@ -1,6 +1,6 @@
 # concurrency-limits
 
-Adaptive concurrency limiter for PHP (AIMD, port of Netflix concurrency-limits). A bulkhead whose limit follows latency and overload. Namespace `Rasuvaeff\ConcurrencyLimits`. Status 0.x.
+Adaptive concurrency limiter for PHP (AIMD, Vegas, Gradient2 — ports of Netflix concurrency-limits). A bulkhead whose limit follows latency and overload. Namespace `Rasuvaeff\ConcurrencyLimits`. Status 0.x.
 
 ## Install
 
@@ -11,8 +11,9 @@ composer require rasuvaeff/concurrency-limits
 ## Rules
 
 - `AdaptiveBulkhead` implements `Rasuvaeff\Bulkhead\Bulkhead`, throws `Rasuvaeff\Bulkhead\BulkheadFullException` when full (fast-fail, no waiting). Works in `rasuvaeff/resilience` `Pipeline::bulkhead()`.
-- Slots are counted by any `Rasuvaeff\Bulkhead\BulkheadStore` (InMemory, APCu, Redis); the current limit is passed on every `tryAcquire()`.
-- Limit state lives in a `LimitStateStore`. Only `InMemoryLimitStateStore` exists yet: it does NOT adapt under PHP-FPM (empty per request) — tests, CLI, RoadRunner/Swoole only.
+- Slots, the open window and the estimate of a name live together in an `AdaptiveStore`: `InMemoryAdaptiveStore` (per process — does NOT adapt under PHP-FPM), `ApcuAdaptiveStore` (per host, FPM), `RedisAdaptiveStore` (per cluster, 2 round trips per call + 1 per closed window).
+- Window time is the store's clock (Redis `TIME` for Redis); round trips are `hrtime()` in PHP. In tests pass the same fake clock to `InMemoryAdaptiveStore(clock:)` and `AdaptiveBulkhead(clock:)`.
+- Stores fail closed: busy APCu lock → rejected; Redis error → exception from `call()`.
 - Samples: success → not dropped; exception accepted by `isDrop` → dropped; other exception → no sample (unless the call outlived its lease); call longer than `lease` → dropped with real round trip; rejected call → no sample.
 - The limit only learns from admitted calls: keep `minLimit` above the number of slots long-running calls keep held, or the limiter can starve.
 - `AimdLimit::timeout` is required (latency budget). Defaults: initial 20, min 1, max 200, backoffRatio 0.9 in [0.5, 1).
@@ -23,21 +24,20 @@ composer require rasuvaeff/concurrency-limits
 ## API
 
 ```php
-use Rasuvaeff\Bulkhead\InMemoryBulkheadStore;
 use Rasuvaeff\ConcurrencyLimits\AdaptiveBulkhead;
 use Rasuvaeff\ConcurrencyLimits\AimdLimit;
-use Rasuvaeff\ConcurrencyLimits\InMemoryLimitStateStore;
+use Rasuvaeff\ConcurrencyLimits\ApcuAdaptiveStore;
 use Rasuvaeff\ConcurrencyLimits\WindowPolicy;
 use Rasuvaeff\Duration\Duration;
 
 $bulkhead = new AdaptiveBulkhead(
     name: 'downstream',
     algorithm: new AimdLimit(timeout: Duration::millis(300), initialLimit: 20, minLimit: 1, maxLimit: 200, backoffRatio: 0.9),
-    slots: new InMemoryBulkheadStore(),
-    states: new InMemoryLimitStateStore(),
+    store: new ApcuAdaptiveStore(),  // or InMemoryAdaptiveStore(), RedisAdaptiveStore(new PhpRedisScriptRunner($redis))
     lease: Duration::seconds(30),
     window: new WindowPolicy(size: 10, minDuration: Duration::seconds(1)),
     isDrop: static fn(\Throwable $e): bool => $e instanceof TimeoutException,
+    observer: null,                  // ?LimitObserver: limitChanged(name, previous, current)
 );
 
 $bulkhead->call(static fn(): string => 'ok'); // throws BulkheadFullException when full
@@ -55,6 +55,10 @@ Building blocks:
 - `Gradient2Limit(initialLimit 20, minLimit 1, maxLimit 200, smoothing 0.2, queueSize 4, longWindow 600, rttTolerance 1.5)`: long = average of the first 10 windows, then EMA (2/(window+1)), cut to 95% when > 2× short; gradient = clamp(tolerance × long/short, 0.5, 1); next = limit × gradient + queueSize, smoothed; inflight < limit/2 → hold. Ignores drops.
 - `Sample(rttMicros, inflight, dropped = false)`.
 - `SampleWindow`: `add(Sample, nowMicros)`, `isReady(WindowPolicy, nowMicros)`, `aggregate(): Sample`.
-- `LimitState(LimitEstimate $estimate, ?SampleWindow)`: `limit()`, `initial(LimitAlgorithm)`, `record(Sample, nowMicros, WindowPolicy, LimitAlgorithm)`.
-- `LimitStateStore` (interface): `get(name): ?LimitState`, `update(name, \Closure(?LimitState): LimitState): LimitState` (atomic).
-- `InMemoryLimitStateStore`.
+- `AdaptiveStore` (interface): `acquire(name, positive-int initialLimit, Duration lease): Admission`; `release(name, token, ?Sample, WindowPolicy): ?ClosedWindow` (the closing caller claims the window, already reset); `publish(name, int expectedVersion, LimitEstimate): ?EstimateSnapshot` (null = stored, else the current snapshot); `limit(name, initialLimit)`; `activeCount(name)`.
+- `Admission`: `?token` (null = rejected), `limit`, `inflight` (including the call; 0 when rejected).
+- `ClosedWindow(Sample $aggregate, EstimateSnapshot $basis)`; `EstimateSnapshot(?LimitEstimate $estimate, int $version)` — estimate null until the first publish.
+- `InMemoryAdaptiveStore(?\Closure $clock)`; `ApcuAdaptiveStore(keyPrefix 'concurrency-limits:', lockMaxAttempts 100, lockRetryMicros 1000, ?Duration stateTtl ≥ 1 s = 1 day, ?\Closure clock)`, `::isAvailable()`; `RedisAdaptiveStore(Redis\RedisScriptRunner, keyPrefix, ?Duration stateTtl ≥ 1 ms = 1 day)`, keys `prefix{name}:slots|state`; garbled replies → `UnexpectedValueException`.
+- `Redis\RedisScriptRunner` (interface): `run(script, list<string> keys, list<int|string> args): mixed`; `PhpRedisScriptRunner(\Redis)`, `PredisScriptRunner(Predis\ClientInterface)` — EVALSHA with EVAL fallback.
+- `LimitObserver` (interface): `limitChanged(string $name, int $previous, int $current)`.
+- `LoadSheddingMiddleware(Bulkhead $bulkhead, ResponseFactoryInterface $responses, int $retryAfterSeconds = 1)`: PSR-15; full → 503 + `Retry-After`; handler exceptions propagate; a 5xx response is not a drop.
