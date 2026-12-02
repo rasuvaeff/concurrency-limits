@@ -129,7 +129,7 @@ final readonly class AdaptiveBulkhead implements Bulkhead
     {
         $state = $this->states->get(name: $this->name);
 
-        return $state->limit ?? $this->algorithm->initialLimit();
+        return $state instanceof LimitState ? $state->limit() : $this->algorithm->initial()->limit();
     }
 
     /**

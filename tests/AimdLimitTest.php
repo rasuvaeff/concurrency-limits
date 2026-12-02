@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Rasuvaeff\ConcurrencyLimits\Tests;
 
 use Rasuvaeff\ConcurrencyLimits\AimdLimit;
+use Rasuvaeff\ConcurrencyLimits\Internal\LimitBounds;
+use Rasuvaeff\ConcurrencyLimits\LimitEstimate;
 use Rasuvaeff\ConcurrencyLimits\Sample;
 use Rasuvaeff\ConcurrencyLimits\Tests\Support\SampleGenerators;
 use Rasuvaeff\Duration\Duration;
@@ -20,13 +22,14 @@ use Testo\Test;
 
 #[Test]
 #[Covers(AimdLimit::class)]
+#[Covers(LimitBounds::class)]
 final class AimdLimitTest
 {
     private const int TIMEOUT_MICROS = 100_000;
 
-    public function initialLimitDefaultsToTwenty(): void
+    public function initialEstimateDefaultsToTwenty(): void
     {
-        Assert::same($this->aimd()->initialLimit(), 20);
+        Assert::same($this->aimd()->initial()->limit(), 20);
     }
 
     /**
@@ -36,7 +39,7 @@ final class AimdLimitTest
     #[DataProvider('updateProvider')]
     public function updateFollowsNetflixRule(int $limit, Sample $sample, int $expected): void
     {
-        Assert::same($this->aimd()->update(limit: $limit, sample: $sample), $expected);
+        Assert::same($this->aimd()->update(estimate: new LimitEstimate(limit: (float) $limit), sample: $sample)->limit(), $expected);
     }
 
     public static function updateProvider(): iterable
@@ -62,16 +65,16 @@ final class AimdLimitTest
             backoffRatio: 0.5,
         );
 
-        Assert::same($aimd->initialLimit(), 5);
-        Assert::same($aimd->update(limit: 6, sample: new Sample(rttMicros: 1, inflight: 6, dropped: true)), 4);
-        Assert::same($aimd->update(limit: 6, sample: new Sample(rttMicros: 1, inflight: 6)), 6);
+        Assert::same($aimd->initial()->limit(), 5);
+        Assert::same($aimd->update(estimate: new LimitEstimate(limit: 6.0), sample: new Sample(rttMicros: 1, inflight: 6, dropped: true))->limit(), 4);
+        Assert::same($aimd->update(estimate: new LimitEstimate(limit: 6.0), sample: new Sample(rttMicros: 1, inflight: 6))->limit(), 6);
     }
 
     public function acceptsBoundaryConfiguration(): void
     {
         $aimd = new AimdLimit(timeout: Duration::micros(1), initialLimit: 1, minLimit: 1, maxLimit: 1, backoffRatio: 0.5);
 
-        Assert::same($aimd->initialLimit(), 1);
+        Assert::same($aimd->initial()->limit(), 1);
     }
 
     /**
@@ -102,7 +105,7 @@ final class AimdLimitTest
     #[Property(runs: 300)]
     public function limitStaysWithinBounds(int $limit, Sample $sample): void
     {
-        $next = $this->aimd()->update(limit: $limit, sample: $sample);
+        $next = $this->aimd()->update(estimate: new LimitEstimate(limit: (float) $limit), sample: $sample)->limit();
 
         Assert::true($next >= 1);
         Assert::true($next <= 200);
@@ -137,7 +140,7 @@ final class AimdLimitTest
             inflight: max(1, intdiv($limit * $inflightPercent, 100)),
             dropped: $dropped,
         );
-        $next = $this->aimd()->update(limit: $limit, sample: $sample);
+        $next = $this->aimd()->update(estimate: new LimitEstimate(limit: (float) $limit), sample: $sample)->limit();
         $overload = $dropped || $rttMicros > self::TIMEOUT_MICROS;
         $saturated = $sample->inflight * 2 >= $limit;
 

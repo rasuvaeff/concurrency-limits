@@ -36,6 +36,11 @@
         // Off for the same reason: a ProtectedVisibility mutant on a protected method's
         // signature line is Not Covered and cannot be killed. Measured on
         // understudy-phpunit 2026-11-01: 4 of 4 such mutants were Not Covered.
-        "ProtectedVisibility": false
+        "ProtectedVisibility": false,
+        // Off in this package: every (float) cast in src/ exists only for psalm's strict
+        // binary operands — PHP promotes int to float in arithmetic and float/int comparisons
+        // by itself, so removing one is equivalent by construction. Phase 2 (2026-12-02):
+        // 9 of 23 escaped mutants were exactly these, none killable.
+        "CastFloat": false
     }
 }

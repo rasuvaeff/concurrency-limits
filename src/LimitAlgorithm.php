@@ -5,23 +5,20 @@ declare(strict_types=1);
 namespace Rasuvaeff\ConcurrencyLimits;
 
 /**
- * Pure limit update rule: the next concurrency limit from the current one and
- * a window's aggregated {@see Sample}. Implementations hold configuration only,
- * never state, so one instance serves every worker and every limiter name.
+ * Pure limit update rule: the next {@see LimitEstimate} from the current one and
+ * a window's aggregated {@see Sample}. Implementations hold configuration only;
+ * everything that changes lives in the estimate, so one instance serves every
+ * worker and every limiter name.
  *
  * @api
  */
 interface LimitAlgorithm
 {
-    /**
-     * @return positive-int
-     */
-    public function initialLimit(): int;
+    public function initial(): LimitEstimate;
 
     /**
-     * @param positive-int $limit
-     *
-     * @return positive-int a value within the algorithm's own [min, max] bounds
+     * @return LimitEstimate whose {@see LimitEstimate::limit()} stays within the
+     *                       algorithm's own [min, max] bounds
      */
-    public function update(int $limit, Sample $sample): int;
+    public function update(LimitEstimate $estimate, Sample $sample): LimitEstimate;
 }

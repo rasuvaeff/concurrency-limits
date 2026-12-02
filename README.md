@@ -15,8 +15,8 @@ Netflix [concurrency-limits](https://github.com/Netflix/concurrency-limits).
 
 > Using an AI coding assistant? [llms.txt](llms.txt) contains a compact API reference you can share with the model.
 
-> **Status: 0.x, in development.** AIMD and the in-memory state store are in;
-> Vegas, Gradient2, APCu/Redis state stores and a PSR-15 load-shedding
+> **Status: 0.x, in development.** AIMD, Vegas, Gradient2 and the in-memory
+> state store are in; APCu/Redis state stores and a PSR-15 load-shedding
 > middleware are planned. The API may change in minor releases until 1.0.
 
 ## Requirements
@@ -77,6 +77,18 @@ The result is always clamped to `[minLimit, maxLimit]`.
 | outlives its `lease` (returned or not) | `dropped = true`, real round trip — its slot was already reclaimed |
 | rejected with `BulkheadFullException` | none |
 
+### Choosing an algorithm
+
+| Algorithm | Reacts to | Settles at (simulated server, capacity C, timeout 2× base latency) | Use when |
+|---|---|---|---|
+| `AimdLimit` (default) | drops and `rtt > timeout` | ≈ 2C: grows until calls hit the timeout | you have a latency budget; simplest to reason about |
+| `VegasLimit` | estimated queue `limit × (1 − baseline / rtt)` | ≈ C … C + 26 | latency grows with load before anything fails |
+| `Gradient2Limit` | short vs long-term average round trip | follows changes in latency, not capacity | latency drifts; it does not converge to C under steady queueing |
+
+The ranges come from `tests/SimulatedServerTest.php` (servers with capacity
+2–300 and base latency 0.5–50 ms, demand 10×C). All three shed to the new
+capacity when it halves and recover when it returns.
+
 ### Configuration
 
 | Class | Parameter | Default | Notes |
@@ -86,6 +98,15 @@ The result is always clamped to `[minLimit, maxLimit]`.
 | | `minLimit` | 1 | Netflix: 20; 1 lets the limit shed below its start |
 | | `maxLimit` | 200 | as Netflix |
 | | `backoffRatio` | 0.9 | `[0.5, 1)`, as Netflix |
+| `VegasLimit` | `initialLimit` / `minLimit` / `maxLimit` | 20 / 1 / 1000 | as Netflix, except `minLimit` |
+| | `smoothing` | 1.0 | `(0, 1]`; 1 = no smoothing |
+| | `probeMultiplier` | 30 | the baseline round trip is re-measured every `jitter × probeMultiplier × limit` windows |
+| | `jitter` | `Randomizer::getFloat(0.5, 1.0)` | inject a fixed value in tests |
+| `Gradient2Limit` | `initialLimit` / `minLimit` / `maxLimit` | 20 / 1 / 200 | as Netflix, except `minLimit` |
+| | `smoothing` | 0.2 | `(0, 1]` |
+| | `queueSize` | 4 | headroom added on top of the gradient |
+| | `longWindow` | 600 | windows in the long-term average (first 10 are a plain average) |
+| | `rttTolerance` | 1.5 | ≥ 1; how much slower than the long average still counts as healthy |
 | `WindowPolicy` | `size` | 10 | the window closes after `size` samples **and** `minDuration` |
 | | `minDuration` | 1 s | |
 | `AdaptiveBulkhead` | `name` | required | `/^[A-Za-z0-9_.:-]+\z/` — becomes a store key |
@@ -107,12 +128,15 @@ $pipeline = Pipeline::for('payments-api')->bulkhead($bulkhead)->build();
 | Class | Description |
 |---|---|
 | `AdaptiveBulkhead` | `call()`, `availableSlots()`, `limit()`, `name()` |
-| `LimitAlgorithm` | interface: `initialLimit()`, `update(limit, Sample)` |
+| `LimitAlgorithm` | interface: `initial(): LimitEstimate`, `update(LimitEstimate, Sample): LimitEstimate` |
+| `LimitEstimate` | fractional limit plus the algorithm's own state (Vegas baseline, Gradient2 average); `limit()` is the enforced integer |
 | `AimdLimit` | additive increase, multiplicative decrease |
+| `VegasLimit` | queue estimate against the lowest observed round trip |
+| `Gradient2Limit` | gradient of short vs long-term round trip |
 | `Sample` | round trip (µs), inflight at start, dropped |
 | `SampleWindow` | samples collected towards the next update; `aggregate()` = average round trip, peak inflight, any drop |
 | `WindowPolicy` | when a window closes |
-| `LimitState` | current limit + window |
+| `LimitState` | current estimate + window; `limit()` |
 | `LimitStateStore` | interface: `get()`, atomic `update()` |
 | `InMemoryLimitStateStore` | single-process store |
 

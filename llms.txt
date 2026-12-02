@@ -48,10 +48,13 @@ $bulkhead->name();
 
 Building blocks:
 
-- `LimitAlgorithm` (interface): `initialLimit(): positive-int`, `update(int $limit, Sample $sample): positive-int`.
+- `LimitAlgorithm` (interface): `initial(): LimitEstimate`, `update(LimitEstimate $estimate, Sample $sample): LimitEstimate`.
+- `LimitEstimate(float $limit ≥ 1 finite, baselineRttMicros, probeCount, probeJitter, longRttMicros, longRttSamples, longRttSumMicros)`: `limit(): positive-int` = truncated estimate. Algorithm-specific fields default to empty.
 - `AimdLimit`: drop or average rtt > timeout → `floor(limit × backoffRatio)`; else `inflight × 2 >= limit` → `limit + 1`; clamp to [min, max].
+- `VegasLimit(initialLimit 20, minLimit 1, maxLimit 1000, smoothing 1.0 in (0,1], probeMultiplier 30, ?\Closure(): float $jitter)`: baseline = lowest rtt, re-probed every `jitter × probeMultiplier × limit` windows; queue = `ceil(limit × (1 − baseline/rtt))`, step = `max(1, (int) log10(limit))`; drop → −step; inflight×2 < limit → hold; queue ≤ step → +6·step; < 3·step → +step; > 6·step → −step. Rtt 0 → unchanged.
+- `Gradient2Limit(initialLimit 20, minLimit 1, maxLimit 200, smoothing 0.2, queueSize 4, longWindow 600, rttTolerance 1.5)`: long = average of the first 10 windows, then EMA (2/(window+1)), cut to 95% when > 2× short; gradient = clamp(tolerance × long/short, 0.5, 1); next = limit × gradient + queueSize, smoothed; inflight < limit/2 → hold. Ignores drops.
 - `Sample(rttMicros, inflight, dropped = false)`.
 - `SampleWindow`: `add(Sample, nowMicros)`, `isReady(WindowPolicy, nowMicros)`, `aggregate(): Sample`.
-- `LimitState(limit, ?SampleWindow)`: `initial(LimitAlgorithm)`, `record(Sample, nowMicros, WindowPolicy, LimitAlgorithm)`.
+- `LimitState(LimitEstimate $estimate, ?SampleWindow)`: `limit()`, `initial(LimitAlgorithm)`, `record(Sample, nowMicros, WindowPolicy, LimitAlgorithm)`.
 - `LimitStateStore` (interface): `get(name): ?LimitState`, `update(name, \Closure(?LimitState): LimitState): LimitState` (atomic).
 - `InMemoryLimitStateStore`.

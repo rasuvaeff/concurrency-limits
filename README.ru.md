@@ -15,8 +15,8 @@ Netflix [concurrency-limits](https://github.com/Netflix/concurrency-limits).
 
 > Используете AI-ассистента? В [llms.txt](llms.txt) — компактный справочник по API, его можно передать модели.
 
-> **Статус: 0.x, в разработке.** Готовы AIMD и хранилище состояния в памяти;
-> в планах Vegas, Gradient2, хранилища состояния на APCu/Redis и PSR-15
+> **Статус: 0.x, в разработке.** Готовы AIMD, Vegas, Gradient2 и хранилище
+> состояния в памяти; в планах хранилища состояния на APCu/Redis и PSR-15
 > middleware для сброса нагрузки. До 1.0 API может меняться в минорных релизах.
 
 ## Требования
@@ -76,6 +76,18 @@ $result = $bulkhead->call(static fn() => $client->charge($order));
 | пережил свою аренду `lease` (с результатом или без) | `dropped = true` с настоящим временем — его слот уже отобран |
 | отклонён с `BulkheadFullException` | нет |
 
+### Выбор алгоритма
+
+| Алгоритм | Реагирует на | Устанавливается на (симулированный сервер, ёмкость C, timeout 2× базовой задержки) | Когда брать |
+|---|---|---|---|
+| `AimdLimit` (по умолчанию) | drop и `rtt > timeout` | ≈ 2C: растёт, пока вызовы не упрутся в timeout | есть бюджет задержки; проще всего объяснить |
+| `VegasLimit` | оценку очереди `limit × (1 − baseline / rtt)` | ≈ C … C + 26 | задержка растёт с нагрузкой раньше, чем что-то падает |
+| `Gradient2Limit` | короткое против долгого среднего времени вызова | следует за изменением задержки, не ёмкости | задержка дрейфует; при постоянной очереди к C не сходится |
+
+Диапазоны взяты из `tests/SimulatedServerTest.php` (серверы ёмкостью 2–300,
+базовая задержка 0,5–50 мс, спрос 10×C). Все три снижают лимит до новой
+ёмкости, когда она падает вдвое, и восстанавливаются, когда она возвращается.
+
 ### Настройки
 
 | Класс | Параметр | По умолчанию | Примечание |
@@ -85,6 +97,15 @@ $result = $bulkhead->call(static fn() => $client->charge($order));
 | | `minLimit` | 1 | у Netflix 20; 1 позволяет опуститься ниже стартового |
 | | `maxLimit` | 200 | как у Netflix |
 | | `backoffRatio` | 0.9 | `[0.5, 1)`, как у Netflix |
+| `VegasLimit` | `initialLimit` / `minLimit` / `maxLimit` | 20 / 1 / 1000 | как у Netflix, кроме `minLimit` |
+| | `smoothing` | 1.0 | `(0, 1]`; 1 = без сглаживания |
+| | `probeMultiplier` | 30 | базовое время вызова перемеряется каждые `jitter × probeMultiplier × limit` окон |
+| | `jitter` | `Randomizer::getFloat(0.5, 1.0)` | в тестах передайте фиксированное значение |
+| `Gradient2Limit` | `initialLimit` / `minLimit` / `maxLimit` | 20 / 1 / 200 | как у Netflix, кроме `minLimit` |
+| | `smoothing` | 0.2 | `(0, 1]` |
+| | `queueSize` | 4 | запас сверх градиента |
+| | `longWindow` | 600 | окон в долгом среднем (первые 10 — обычное среднее) |
+| | `rttTolerance` | 1.5 | ≥ 1; во сколько раз медленнее долгого среднего ещё считается нормой |
 | `WindowPolicy` | `size` | 10 | окно закрывается после `size` сэмплов **и** `minDuration` |
 | | `minDuration` | 1 с | |
 | `AdaptiveBulkhead` | `name` | обязателен | `/^[A-Za-z0-9_.:-]+\z/` — становится ключом хранилища |
@@ -106,12 +127,15 @@ $pipeline = Pipeline::for('payments-api')->bulkhead($bulkhead)->build();
 | Класс | Описание |
 |---|---|
 | `AdaptiveBulkhead` | `call()`, `availableSlots()`, `limit()`, `name()` |
-| `LimitAlgorithm` | интерфейс: `initialLimit()`, `update(limit, Sample)` |
+| `LimitAlgorithm` | интерфейс: `initial(): LimitEstimate`, `update(LimitEstimate, Sample): LimitEstimate` |
+| `LimitEstimate` | дробный лимит плюс собственное состояние алгоритма (baseline Vegas, среднее Gradient2); `limit()` — применяемое целое |
 | `AimdLimit` | аддитивный рост, мультипликативное снижение |
+| `VegasLimit` | оценка очереди относительно минимального наблюдённого времени вызова |
+| `Gradient2Limit` | градиент короткого и долгого среднего времени вызова |
 | `Sample` | время вызова (мкс), inflight на старте, drop |
 | `SampleWindow` | сэмплы до следующего пересчёта; `aggregate()` = среднее время, пиковый inflight, любой drop |
 | `WindowPolicy` | когда закрывается окно |
-| `LimitState` | текущий лимит + окно |
+| `LimitState` | текущая оценка + окно; `limit()` |
 | `LimitStateStore` | интерфейс: `get()`, атомарный `update()` |
 | `InMemoryLimitStateStore` | хранилище одного процесса |
 

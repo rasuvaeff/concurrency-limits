@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Rasuvaeff\ConcurrencyLimits;
 
+use Rasuvaeff\ConcurrencyLimits\Internal\LimitBounds;
 use Rasuvaeff\Duration\Duration;
 
 /**
@@ -25,12 +26,7 @@ use Rasuvaeff\Duration\Duration;
  */
 final readonly class AimdLimit implements LimitAlgorithm
 {
-    /** @var positive-int */
-    private int $initialLimit;
-    /** @var positive-int */
-    private int $minLimit;
-    /** @var positive-int */
-    private int $maxLimit;
+    private LimitBounds $bounds;
     /** @var positive-int */
     private int $timeoutMicros;
 
@@ -45,17 +41,7 @@ final readonly class AimdLimit implements LimitAlgorithm
         int $maxLimit = 200,
         private float $backoffRatio = 0.9,
     ) {
-        if ($minLimit < 1) {
-            throw new \InvalidArgumentException('Min limit must be greater than or equal to 1');
-        }
-
-        if ($maxLimit < $minLimit) {
-            throw new \InvalidArgumentException('Max limit must be greater than or equal to min limit');
-        }
-
-        if ($initialLimit < $minLimit || $initialLimit > $maxLimit) {
-            throw new \InvalidArgumentException('Initial limit must be within [min limit, max limit]');
-        }
+        $this->bounds = new LimitBounds(initial: $initialLimit, min: $minLimit, max: $maxLimit);
 
         if ($backoffRatio < 0.5 || $backoffRatio >= 1.0) {
             throw new \InvalidArgumentException('Backoff ratio must be within [0.5, 1)');
@@ -66,27 +52,26 @@ final readonly class AimdLimit implements LimitAlgorithm
             throw new \InvalidArgumentException('Timeout must be greater than zero');
         }
 
-        $this->minLimit = $minLimit;
-        $this->initialLimit = max($initialLimit, $minLimit);
-        $this->maxLimit = max($maxLimit, $minLimit);
         $this->timeoutMicros = $timeoutMicros;
     }
 
     #[\Override]
-    public function initialLimit(): int
+    public function initial(): LimitEstimate
     {
-        return $this->initialLimit;
+        return new LimitEstimate(limit: (float) $this->bounds->initial);
     }
 
     #[\Override]
-    public function update(int $limit, Sample $sample): int
+    public function update(LimitEstimate $estimate, Sample $sample): LimitEstimate
     {
+        $limit = $estimate->limit();
+
         if ($sample->dropped || $sample->rttMicros > $this->timeoutMicros) {
             $limit = (int) floor((float) $limit * $this->backoffRatio);
         } elseif ($sample->inflight * 2 >= $limit) {
             ++$limit;
         }
 
-        return min($this->maxLimit, max($this->minLimit, $limit));
+        return new LimitEstimate(limit: $this->bounds->clamp((float) $limit));
     }
 }

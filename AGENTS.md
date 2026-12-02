@@ -7,8 +7,8 @@ Guidance for AI agents working on this package. Read before changing code.
 `rasuvaeff/concurrency-limits` (namespace `Rasuvaeff\ConcurrencyLimits`) is an
 adaptive concurrency limiter: `AdaptiveBulkhead` implements
 `Rasuvaeff\Bulkhead\Bulkhead`, counts slots in any `BulkheadStore` from
-`rasuvaeff/bulkhead` under a limit that a `LimitAlgorithm` (`AimdLimit`, a port
-of Netflix concurrency-limits) moves after every closed `SampleWindow`. The
+`rasuvaeff/bulkhead` under a limit that a `LimitAlgorithm` (`AimdLimit`, `VegasLimit`,
+`Gradient2Limit` — ports of Netflix concurrency-limits) moves after every closed `SampleWindow`. The
 limit and window live in a `LimitStateStore` (`InMemoryLimitStateStore` so
 far). Plan and roadmap: `_plans/CONCURRENCY-LIMITS-PACKAGE-PLAN.md` in the
 monorepo.
@@ -20,8 +20,8 @@ monorepo.
 2. **No suppressions.** No `@psalm-suppress`, no baseline. Fix the root cause.
 3. **The limit never leaves `[minLimit, maxLimit]`, and a call that outlived
    its lease counts as a drop.** Every `LimitAlgorithm::update()` clamps its
-   result; the property tests in `AimdLimitTest` and `AdaptiveBulkheadTest`
-   pin it. A call longer than its lease had its slot reclaimed mid-call, so
+   result; the property tests in `AimdLimitTest`, `VegasLimitTest`,
+   `Gradient2LimitTest` and `AdaptiveBulkheadTest` pin it. A call longer than its lease had its slot reclaimed mid-call, so
    real concurrency already exceeded the limit — that is the strongest overload
    signal there is; never drop it from the statistics, and keep its real round
    trip (algorithms that ignore `dropped` see overload only through latency).
@@ -66,6 +66,17 @@ make release-check
   `inflight × 2 >= limit`. Deliberate deviations (`minLimit` 1, required
   `timeout`, an under-filled window keeps accumulating instead of being
   discarded) are listed in README — keep README and code in step.
+- **Vegas and Gradient2 follow Netflix `VegasLimit`/`Gradient2Limit`**
+  (main, 2026-12-02): the limit is a float carried in `LimitEstimate` together
+  with the algorithm's own state (Vegas baseline/probe, Gradient2 long average);
+  `limit()` truncates it. Gradient2 ignores `dropped` by design. Vegas jitter is
+  an injected `\Closure(): float` — tests always pass a fixed value.
+- **`tests/SimulatedServerTest.php` bounds are calibrated, not derived.** If a
+  run falsifies one, reproduce the seed, re-measure over a grid (jitter at its
+  ends included) and widen with a margin; add the falsifying input to the
+  `…Examples()` method. Never loosen the bound without the measurement.
+- **`CastFloat` is off in `infection.json5`**: every `(float)` cast in `src/`
+  exists only for psalm's strict operands, so its mutants are equivalent.
 - **The limit only learns from admitted calls.** With `minLimit` at or below
   the slots held by long-running calls the limiter starves; `examples/basic.php`
   keeps `minLimit` above its held slots for that reason. Do not "fix" it by

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Rasuvaeff\ConcurrencyLimits\Tests;
 
 use Rasuvaeff\ConcurrencyLimits\InMemoryLimitStateStore;
+use Rasuvaeff\ConcurrencyLimits\LimitEstimate;
 use Rasuvaeff\ConcurrencyLimits\LimitState;
 use Testo\Assert;
 use Testo\Codecov\Covers;
@@ -27,12 +28,12 @@ final class InMemoryLimitStateStoreTest
         $first = $store->update('svc', static function (?LimitState $current) use (&$seen): LimitState {
             $seen[] = $current;
 
-            return new LimitState(limit: 5);
+            return new LimitState(estimate: new LimitEstimate(limit: 5.0));
         });
         $second = $store->update('svc', static function (?LimitState $current) use (&$seen): LimitState {
             $seen[] = $current;
 
-            return new LimitState(limit: 6);
+            return new LimitState(estimate: new LimitEstimate(limit: 6.0));
         });
 
         Assert::same($seen, [null, $first]);
