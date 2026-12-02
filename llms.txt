@@ -1,0 +1,57 @@
+# concurrency-limits
+
+Adaptive concurrency limiter for PHP (AIMD, port of Netflix concurrency-limits). A bulkhead whose limit follows latency and overload. Namespace `Rasuvaeff\ConcurrencyLimits`. Status 0.x.
+
+## Install
+
+```bash
+composer require rasuvaeff/concurrency-limits
+```
+
+## Rules
+
+- `AdaptiveBulkhead` implements `Rasuvaeff\Bulkhead\Bulkhead`, throws `Rasuvaeff\Bulkhead\BulkheadFullException` when full (fast-fail, no waiting). Works in `rasuvaeff/resilience` `Pipeline::bulkhead()`.
+- Slots are counted by any `Rasuvaeff\Bulkhead\BulkheadStore` (InMemory, APCu, Redis); the current limit is passed on every `tryAcquire()`.
+- Limit state lives in a `LimitStateStore`. Only `InMemoryLimitStateStore` exists yet: it does NOT adapt under PHP-FPM (empty per request) — tests, CLI, RoadRunner/Swoole only.
+- Samples: success → not dropped; exception accepted by `isDrop` → dropped; other exception → no sample (unless the call outlived its lease); call longer than `lease` → dropped with real round trip; rejected call → no sample.
+- The limit only learns from admitted calls: keep `minLimit` above the number of slots long-running calls keep held, or the limiter can starve.
+- `AimdLimit::timeout` is required (latency budget). Defaults: initial 20, min 1, max 200, backoffRatio 0.9 in [0.5, 1).
+- Window closes after `size` (10) samples AND `minDuration` (1 s); aggregate = average round trip, peak inflight, any drop.
+- Times are microseconds. Inject `clock: \Closure(): int` in tests; default is `hrtime()`.
+- Name must match `/^[A-Za-z0-9_.:-]+\z/`.
+
+## API
+
+```php
+use Rasuvaeff\Bulkhead\InMemoryBulkheadStore;
+use Rasuvaeff\ConcurrencyLimits\AdaptiveBulkhead;
+use Rasuvaeff\ConcurrencyLimits\AimdLimit;
+use Rasuvaeff\ConcurrencyLimits\InMemoryLimitStateStore;
+use Rasuvaeff\ConcurrencyLimits\WindowPolicy;
+use Rasuvaeff\Duration\Duration;
+
+$bulkhead = new AdaptiveBulkhead(
+    name: 'downstream',
+    algorithm: new AimdLimit(timeout: Duration::millis(300), initialLimit: 20, minLimit: 1, maxLimit: 200, backoffRatio: 0.9),
+    slots: new InMemoryBulkheadStore(),
+    states: new InMemoryLimitStateStore(),
+    lease: Duration::seconds(30),
+    window: new WindowPolicy(size: 10, minDuration: Duration::seconds(1)),
+    isDrop: static fn(\Throwable $e): bool => $e instanceof TimeoutException,
+);
+
+$bulkhead->call(static fn(): string => 'ok'); // throws BulkheadFullException when full
+$bulkhead->limit();          // positive-int, current limit
+$bulkhead->availableSlots(); // int >= 0
+$bulkhead->name();
+```
+
+Building blocks:
+
+- `LimitAlgorithm` (interface): `initialLimit(): positive-int`, `update(int $limit, Sample $sample): positive-int`.
+- `AimdLimit`: drop or average rtt > timeout → `floor(limit × backoffRatio)`; else `inflight × 2 >= limit` → `limit + 1`; clamp to [min, max].
+- `Sample(rttMicros, inflight, dropped = false)`.
+- `SampleWindow`: `add(Sample, nowMicros)`, `isReady(WindowPolicy, nowMicros)`, `aggregate(): Sample`.
+- `LimitState(limit, ?SampleWindow)`: `initial(LimitAlgorithm)`, `record(Sample, nowMicros, WindowPolicy, LimitAlgorithm)`.
+- `LimitStateStore` (interface): `get(name): ?LimitState`, `update(name, \Closure(?LimitState): LimitState): LimitState` (atomic).
+- `InMemoryLimitStateStore`.
