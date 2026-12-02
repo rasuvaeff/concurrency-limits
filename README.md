@@ -86,8 +86,12 @@ The result is always clamped to `[minLimit, maxLimit]`.
 | `Gradient2Limit` | short vs long-term average round trip | follows changes in latency, not capacity | latency drifts; it does not converge to C under steady queueing |
 
 The ranges come from `tests/SimulatedServerTest.php` (servers with capacity
-2–300 and base latency 0.5–50 ms, demand 10×C). All three shed to the new
-capacity when it halves and recover when it returns.
+2–300 and base latency 0.5–50 ms, demand 10×C). AIMD and Vegas shed to the
+new capacity when it halves and recover when it returns. Gradient2 does not
+track capacity: it shrinks when latency jumps and grows back when latency
+returns. Under stable latency its gradient is 1, so it adds `queueSize` every
+window until `inflight < limit / 2` — about twice the demand, capped by
+`maxLimit`, whatever the capacity (Netflix behaves the same).
 
 ### Configuration
 
