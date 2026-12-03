@@ -12,8 +12,10 @@ final class StoreCommandGenerators
 {
     /**
      * @param bool $canAdvance false for stores on a clock the test cannot move (Redis)
+     * @param bool $swarm each sequence uses a random non-empty subset of the actions; the
+     *        sequence may then be empty (a subset of guarded actions never applies)
      */
-    public static function sequence(bool $canAdvance, int $minDurationMicros, int $maxLength = 40): ArbitraryInterface
+    public static function sequence(bool $canAdvance, int $minDurationMicros, int $maxLength = 40, bool $swarm = false): ArbitraryInterface
     {
         $commands = [
             Gen::map(
@@ -37,12 +39,14 @@ final class StoreCommandGenerators
             );
         }
 
-        return Gen::commands(
+        $sequence = Gen::commands(
             new StoreModel(canAdvance: $canAdvance, minDurationMicros: $minDurationMicros),
             $commands,
-            minLength: 1,
+            minLength: $swarm ? 0 : 1,
             maxLength: $maxLength,
         );
+
+        return $swarm ? Gen::swarm($sequence) : $sequence;
     }
 
     public static function finalModel(CommandSequence $sequence): StoreModel

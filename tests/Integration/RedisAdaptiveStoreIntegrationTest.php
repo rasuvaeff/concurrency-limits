@@ -124,6 +124,22 @@ final class RedisAdaptiveStoreIntegrationTest
     }
 
     /**
+     * The model check under swarm testing: each sequence draws from a random
+     * subset of the actions (Redis sequences that never release or never publish).
+     */
+    #[Property(runs: 60)]
+    public function agreesWithTheModelWhenSomeActionsNeverHappen(CommandSequence $sequence): void
+    {
+        $this->agreesWithTheModel($sequence);
+    }
+
+    /** @return array<string, ArbitraryInterface> */
+    public static function agreesWithTheModelWhenSomeActionsNeverHappenGenerators(): array
+    {
+        return ['sequence' => StoreCommandGenerators::sequence(canAdvance: false, minDurationMicros: 0, swarm: true)];
+    }
+
+    /**
      * Eight workers on separate connections: the limit is never exceeded, no
      * sample is lost and every full window is claimed exactly once.
      */

@@ -86,6 +86,19 @@ final class InMemoryAdaptiveStoreTest
     #[Property(runs: 200)]
     public function agreesWithTheModel(CommandSequence $sequence): void
     {
+        $this->checkAgainstTheModel($sequence);
+
+        $count = static fn(StoreAction $action): int => \count(array_filter(
+            $sequence->commands,
+            static fn(object $command): bool => $command instanceof StoreCommand && $command->action === $action,
+        ));
+        Classify::cover($count(StoreAction::Publish) > 0, 'publishes', 30.0);
+        Classify::cover($count(StoreAction::Acquire) > 4, 'contends for slots', 20.0);
+        Classify::cover($count(StoreAction::Advance) > 0, 'lets time pass', 30.0);
+    }
+
+    private function checkAgainstTheModel(CommandSequence $sequence): void
+    {
         $harness = null;
         StateMachine::check($sequence, static function () use (&$harness): StoreHarness {
             $clock = new FakeClock();
@@ -97,20 +110,38 @@ final class InMemoryAdaptiveStoreTest
         $model = StoreCommandGenerators::finalModel($sequence);
         Assert::same($harness->store->activeCount(StoreHarness::NAME), \count($model->live()));
         Assert::same($harness->store->limit(StoreHarness::NAME, StoreModel::INITIAL_LIMIT), $model->enforced());
-
-        $count = static fn(StoreAction $action): int => \count(array_filter(
-            $sequence->commands,
-            static fn(object $command): bool => $command instanceof StoreCommand && $command->action === $action,
-        ));
-        Classify::cover($count(StoreAction::Publish) > 0, 'publishes', 30.0);
-        Classify::cover($count(StoreAction::Acquire) > 4, 'contends for slots', 20.0);
-        Classify::cover($count(StoreAction::Advance) > 0, 'lets time pass', 30.0);
     }
 
     /** @return array<string, ArbitraryInterface> */
     public static function agreesWithTheModelGenerators(): array
     {
         return ['sequence' => StoreCommandGenerators::sequence(canAdvance: true, minDurationMicros: 1_000)];
+    }
+
+    /**
+     * The same model under swarm testing: each sequence draws from a random
+     * subset of the actions, so histories that never release, never publish or
+     * never let time pass stop being rare. Kept apart from the property above,
+     * whose coverage gates are calibrated against the uniform mix.
+     */
+    #[Property(runs: 300)]
+    public function agreesWithTheModelWhenSomeActionsNeverHappen(CommandSequence $sequence): void
+    {
+        $this->checkAgainstTheModel($sequence);
+
+        foreach (StoreAction::cases() as $action) {
+            $used = array_filter(
+                $sequence->commands,
+                static fn(object $command): bool => $command instanceof StoreCommand && $command->action === $action,
+            ) !== [];
+            Classify::when(!$used, 'never ' . strtolower($action->name));
+        }
+    }
+
+    /** @return array<string, ArbitraryInterface> */
+    public static function agreesWithTheModelWhenSomeActionsNeverHappenGenerators(): array
+    {
+        return ['sequence' => StoreCommandGenerators::sequence(canAdvance: true, minDurationMicros: 1_000, swarm: true)];
     }
 
     #[\Override]
