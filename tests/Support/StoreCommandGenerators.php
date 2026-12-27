@@ -19,15 +19,18 @@ final class StoreCommandGenerators
     {
         $commands = [
             Gen::map(
-                Gen::frequency([[3, Gen::constant(60_000_000)], [1, Gen::intBetween(1, 2_000)]]),
-                static fn(int $lease): StoreCommand => new StoreCommand(StoreAction::Acquire, $canAdvance ? $lease : 60_000_000),
+                Gen::tuple(
+                    Gen::frequency([[3, Gen::constant(60_000_000)], [1, Gen::intBetween(1, 2_000)]]),
+                    Gen::frequency([[1, Gen::constant(100)], [1, Gen::intBetween(1, 100)]]),
+                ),
+                static fn(array $request): StoreCommand => new StoreCommand(StoreAction::Acquire, $canAdvance ? $request[0] : 60_000_000, share: $request[1]),
             ),
             Gen::map(
                 Gen::tuple(Gen::intBetween(0, 50), Gen::frequency([[1, Gen::constant(null)], [2, Gen::constant(value: false)], [1, Gen::constant(value: true)]])),
                 static fn(array $pick): StoreCommand => new StoreCommand(StoreAction::Release, $pick[0], $pick[1]),
             ),
             Gen::map(
-                Gen::tuple(Gen::intBetween(1, 6), Gen::bool()),
+                Gen::tuple(Gen::intBetween(1, 12), Gen::bool()),
                 static fn(array $publish): StoreCommand => new StoreCommand(StoreAction::Publish, $publish[0], $publish[1]),
             ),
         ];

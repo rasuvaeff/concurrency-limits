@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Rasuvaeff\Bulkhead\BulkheadFullException;
 use Rasuvaeff\ConcurrencyLimits\AdaptiveBulkhead;
+use Rasuvaeff\ConcurrencyLimits\AdmissionRequest;
 use Rasuvaeff\ConcurrencyLimits\AimdLimit;
 use Rasuvaeff\ConcurrencyLimits\InMemoryAdaptiveStore;
 use Rasuvaeff\ConcurrencyLimits\WindowPolicy;
@@ -33,7 +34,7 @@ $bulkhead = new AdaptiveBulkhead(
 // starts with five in flight. minLimit stays above them: the limit only learns
 // from calls it admits, and a floor at or below the held slots would starve it.
 for ($i = 0; $i < 4; ++$i) {
-    $store->acquire('downstream', 100, Duration::seconds(30));
+    $store->acquire('downstream', new AdmissionRequest(initialLimit: 100, lease: Duration::seconds(30)));
 }
 
 $phases = [

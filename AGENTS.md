@@ -86,6 +86,21 @@ make release-check
 - **No `new` in promoted-parameter defaults** (`?SampleWindow $window = null`,
   then `?? new SampleWindow()`): roave's BC check cannot evaluate them and the
   required `Backward compatibility` check stays red.
+- **`AdmissionRequest` is the one place new admission rules go.** A new field
+  defaults to the behaviour before it: a third-party store that ignores it must
+  stay correct. Stored data keeps its 0.1 shape, so two versions can share Redis
+  or APCu during a rollout; a share is never stored.
+- **`allowed()` is integer arithmetic in PHP and in Lua.** `0.29 × 100` is
+  28.999… in floating point; the contract test pins 29.
+- **Waiting mirrors `bulkhead`'s internal `SlotWaiter`** (budget read before
+  `assertActive()`, a terminated context fires no `onRejected`), with one
+  difference: elapsed clock time counts too, because an APCu attempt can spin
+  for ~100 ms. The larger of the two is used, so a frozen test clock still ends
+  the wait. The wait must stay out of the `Sample`: a round trip that included
+  it would lower the limit because of our own queue.
+- **`FiberWorld` runs load in virtual time.** The limit reaches twice the
+  capacity only if demand fills it; with idle reserve AIMD grows to about twice
+  the slots in use.
 - **Two clocks, both microseconds.** Round trips: the bulkhead's `clock`
   (`hrtime()`). Window time and leases: the store's — `hrtime()` for InMemory
   and APCu (monotonic host-wide), Redis `TIME` for Redis, because `hrtime()`

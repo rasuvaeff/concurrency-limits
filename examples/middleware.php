@@ -7,6 +7,7 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use Rasuvaeff\ConcurrencyLimits\AdaptiveBulkhead;
+use Rasuvaeff\ConcurrencyLimits\AdmissionRequest;
 use Rasuvaeff\ConcurrencyLimits\AimdLimit;
 use Rasuvaeff\ConcurrencyLimits\InMemoryAdaptiveStore;
 use Rasuvaeff\ConcurrencyLimits\LoadSheddingMiddleware;
@@ -45,8 +46,8 @@ $response = $middleware->process($request, $handler);
 printf("free:  %d\n", $response->getStatusCode());
 
 // Two requests still in flight (held directly in the store) fill the limit of 2.
-$store->acquire('http', 2, Duration::seconds(30));
-$store->acquire('http', 2, Duration::seconds(30));
+$store->acquire('http', new AdmissionRequest(initialLimit: 2, lease: Duration::seconds(30)));
+$store->acquire('http', new AdmissionRequest(initialLimit: 2, lease: Duration::seconds(30)));
 
 $response = $middleware->process($request, $handler);
 printf("full:  %d, Retry-After: %s\n", $response->getStatusCode(), $response->getHeaderLine('Retry-After'));

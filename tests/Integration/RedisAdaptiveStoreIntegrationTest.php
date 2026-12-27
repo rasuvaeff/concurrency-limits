@@ -6,7 +6,10 @@ namespace Rasuvaeff\ConcurrencyLimits\Tests\Integration;
 
 use Predis\Client;
 use Predis\Response\ServerException;
+use Rasuvaeff\ConcurrencyLimits\AdaptiveBulkhead;
 use Rasuvaeff\ConcurrencyLimits\AdaptiveStore;
+use Rasuvaeff\ConcurrencyLimits\AdmissionRequest;
+use Rasuvaeff\ConcurrencyLimits\AimdLimit;
 use Rasuvaeff\ConcurrencyLimits\LimitEstimate;
 use Rasuvaeff\ConcurrencyLimits\Redis\PredisScriptRunner;
 use Rasuvaeff\ConcurrencyLimits\RedisAdaptiveStore;
@@ -17,6 +20,7 @@ use Rasuvaeff\ConcurrencyLimits\Tests\Support\RedisClients;
 use Rasuvaeff\ConcurrencyLimits\Tests\Support\StoreCommandGenerators;
 use Rasuvaeff\ConcurrencyLimits\Tests\Support\StoreHarness;
 use Rasuvaeff\ConcurrencyLimits\Tests\Support\StoreModel;
+use Rasuvaeff\ConcurrencyLimits\WaitPolicy;
 use Rasuvaeff\ConcurrencyLimits\WindowPolicy;
 use Rasuvaeff\Duration\Duration;
 use Rasuvaeff\PropertyTesting\ArbitraryInterface;
@@ -54,9 +58,9 @@ final class RedisAdaptiveStoreIntegrationTest
 
     public function keysAreHashTaggedAndCarryTtls(): void
     {
-        $token = $this->store->acquire('svc', 2, Duration::seconds(30))->token ?? '';
+        $token = $this->store->acquire('svc', new AdmissionRequest(initialLimit: 2, lease: Duration::seconds(30)))->token ?? '';
         $this->store->release('svc', $token, new Sample(rttMicros: 1, inflight: 1), new WindowPolicy(size: 5));
-        $this->store->acquire('svc', 2, Duration::seconds(30));
+        $this->store->acquire('svc', new AdmissionRequest(initialLimit: 2, lease: Duration::seconds(30)));
 
         $slotsTtl = (int) $this->client->pttl($this->prefix . '{svc}:slots');
         $stateTtl = (int) $this->client->pttl($this->prefix . '{svc}:state');
@@ -66,8 +70,8 @@ final class RedisAdaptiveStoreIntegrationTest
 
     public function shorterLeaseNeverShrinksTheSlotsTtl(): void
     {
-        $this->store->acquire('svc', 5, Duration::seconds(30));
-        $this->store->acquire('svc', 5, Duration::millis(100));
+        $this->store->acquire('svc', new AdmissionRequest(initialLimit: 5, lease: Duration::seconds(30)));
+        $this->store->acquire('svc', new AdmissionRequest(initialLimit: 5, lease: Duration::millis(100)));
 
         Assert::true((int) $this->client->pttl($this->prefix . '{svc}:slots') > 29_000);
     }
@@ -153,7 +157,7 @@ final class RedisAdaptiveStoreIntegrationTest
             $client = RedisClients::predis();
             $store = new RedisAdaptiveStore(new PredisScriptRunner($client), keyPrefix: $prefix);
             for ($i = 0; $i < 150; ++$i) {
-                $admission = $store->acquire('svc', 3, Duration::seconds(30));
+                $admission = $store->acquire('svc', new AdmissionRequest(initialLimit: 3, lease: Duration::seconds(30)));
                 if ($admission->token === null) {
                     continue;
                 }
@@ -172,6 +176,40 @@ final class RedisAdaptiveStoreIntegrationTest
         Assert::same((int) $this->client->get($prefix . 'count:violations'), 0);
         Assert::true($admitted >= 150);
         Assert::same((int) $this->client->get($prefix . 'count:closed'), intdiv($admitted, 10));
+        Assert::same($this->store->activeCount('svc'), 0);
+    }
+
+    /**
+     * A worker killed with a slot in hand never releases it. A waiter gets in
+     * once the lease runs out, not before.
+     */
+    public function aWaiterOutlastsAKilledHolder(): void
+    {
+        $prefix = $this->prefix;
+        $pid = pcntl_fork();
+        if ($pid === 0) {
+            $store = new RedisAdaptiveStore(new PredisScriptRunner(RedisClients::predis()), keyPrefix: $prefix);
+            $store->acquire('svc', new AdmissionRequest(initialLimit: 1, lease: Duration::millis(400)));
+            posix_kill(posix_getpid(), \SIGKILL);
+        }
+        pcntl_waitpid($pid, $status);
+        Assert::true(pcntl_wifsignaled($status), 'the holder was killed');
+        Assert::same($this->store->activeCount('svc'), 1);
+
+        $waited = null;
+        $bulkhead = new AdaptiveBulkhead(
+            name: 'svc',
+            algorithm: new AimdLimit(timeout: Duration::seconds(1), initialLimit: 1),
+            store: $this->store,
+            lease: Duration::seconds(10),
+            wait: new WaitPolicy(maxWait: Duration::seconds(5), pollInterval: Duration::millis(20)),
+            onAccepted: static function (string $name, Duration $duration) use (&$waited): void {
+                $waited = $duration->toMillis();
+            },
+        );
+
+        Assert::same($bulkhead->call(static fn(): string => 'ok'), 'ok');
+        Assert::true(\is_int($waited) && $waited > 0 && $waited < 2_000, 'waited ' . var_export($waited, return: true) . ' ms');
         Assert::same($this->store->activeCount('svc'), 0);
     }
 

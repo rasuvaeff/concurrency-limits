@@ -5,13 +5,13 @@ declare(strict_types=1);
 namespace Rasuvaeff\ConcurrencyLimits\Internal;
 
 use Rasuvaeff\ConcurrencyLimits\Admission;
+use Rasuvaeff\ConcurrencyLimits\AdmissionRequest;
 use Rasuvaeff\ConcurrencyLimits\ClosedWindow;
 use Rasuvaeff\ConcurrencyLimits\EstimateSnapshot;
 use Rasuvaeff\ConcurrencyLimits\LimitEstimate;
 use Rasuvaeff\ConcurrencyLimits\Sample;
 use Rasuvaeff\ConcurrencyLimits\SampleWindow;
 use Rasuvaeff\ConcurrencyLimits\WindowPolicy;
-use Rasuvaeff\Duration\Duration;
 
 /**
  * Everything a single-host store keeps for one name, with the store operations
@@ -55,23 +55,23 @@ final readonly class StoreRecord
     }
 
     /**
-     * @param positive-int $initialLimit
      * @param non-empty-string $token
      *
      * @return array{self, Admission}
      */
-    public function acquire(int $initialLimit, Duration $lease, int $nowMicros, string $token): array
+    public function acquire(AdmissionRequest $request, int $nowMicros, string $token): array
     {
         $slots = $this->liveSlots($nowMicros);
-        $limit = $this->limit($initialLimit);
+        $limit = $this->limit($request->initialLimit);
+        $allowed = $request->allowed($limit);
 
-        if (\count($slots) >= $limit) {
-            return [$this->withSlots($slots), Admission::rejected(limit: $limit)];
+        if (\count($slots) >= $allowed) {
+            return [$this->withSlots($slots), Admission::rejected(limit: $limit, allowed: $allowed)];
         }
 
-        $slots[$token] = $nowMicros + $lease->toMicros();
+        $slots[$token] = $nowMicros + $request->lease->toMicros();
 
-        return [$this->withSlots($slots), Admission::admitted(token: $token, limit: $limit, inflight: \count($slots))];
+        return [$this->withSlots($slots), Admission::admitted(token: $token, limit: $limit, inflight: \count($slots), allowed: $allowed)];
     }
 
     /**

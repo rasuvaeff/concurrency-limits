@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Rasuvaeff\ConcurrencyLimits\Tests\Integration;
 
 use Rasuvaeff\ConcurrencyLimits\AdaptiveStore;
+use Rasuvaeff\ConcurrencyLimits\AdmissionRequest;
 use Rasuvaeff\ConcurrencyLimits\ApcuAdaptiveStore;
 use Rasuvaeff\ConcurrencyLimits\EstimateSnapshot;
 use Rasuvaeff\ConcurrencyLimits\LimitEstimate;
@@ -44,13 +45,13 @@ final class ApcuAdaptiveStoreIntegrationTest
     public function busyLockFailsClosed(): void
     {
         $store = new ApcuAdaptiveStore(keyPrefix: 'it:', lockMaxAttempts: 2, lockRetryMicros: 1, clock: $this->clock->now(...));
-        $token = $store->acquire('svc', 5, Duration::seconds(30))->token ?? '';
+        $token = $store->acquire('svc', new AdmissionRequest(initialLimit: 5, lease: Duration::seconds(30)))->token ?? '';
         $store->publish('svc', 0, new LimitEstimate(limit: 4.0));
         apcu_add('it:lock:svc', true, 10);
 
-        $rejected = $store->acquire('svc', 5, Duration::seconds(30));
+        $rejected = $store->acquire('svc', new AdmissionRequest(initialLimit: 5, lease: Duration::seconds(30), sharePercent: 50));
         Assert::null($rejected->token);
-        Assert::same($rejected->limit, 4);
+        Assert::same([$rejected->limit, $rejected->allowed], [4, 2]);
         Assert::null($store->release('svc', $token, new Sample(rttMicros: 1, inflight: 1), new WindowPolicy(size: 1, minDuration: Duration::zero())));
         Assert::equals($store->publish('svc', 1, new LimitEstimate(limit: 9.0)), new EstimateSnapshot(estimate: new LimitEstimate(limit: 4.0), version: 1));
         Assert::same($store->activeCount('svc'), 1);
@@ -70,7 +71,7 @@ final class ApcuAdaptiveStoreIntegrationTest
         apcu_add('it:lock:svc', true, 10);
 
         $started = hrtime(as_number: true);
-        $store->acquire('svc', 5, Duration::seconds(30));
+        $store->acquire('svc', new AdmissionRequest(initialLimit: 5, lease: Duration::seconds(30)));
         $elapsedMillis = intdiv(hrtime(as_number: true) - $started, 1_000_000);
 
         Assert::true($elapsedMillis >= 190 && $elapsedMillis < 350, "spun {$elapsedMillis} ms");
@@ -78,9 +79,9 @@ final class ApcuAdaptiveStoreIntegrationTest
 
     public function stateKeyCannotCollideWithALockKey(): void
     {
-        $this->store->acquire('lock:svc', 1, Duration::seconds(30));
+        $this->store->acquire('lock:svc', new AdmissionRequest(initialLimit: 1, lease: Duration::seconds(30)));
 
-        Assert::same($this->store->acquire('svc', 1, Duration::seconds(30))->inflight, 1);
+        Assert::same($this->store->acquire('svc', new AdmissionRequest(initialLimit: 1, lease: Duration::seconds(30)))->inflight, 1);
     }
 
     public function idleStateExpiresWithItsTtl(): void
@@ -112,7 +113,7 @@ final class ApcuAdaptiveStoreIntegrationTest
 
         Forks::run(8, static function () use ($store, $policy): void {
             for ($i = 0; $i < 300; ++$i) {
-                $admission = $store->acquire('svc', 3, Duration::seconds(30));
+                $admission = $store->acquire('svc', new AdmissionRequest(initialLimit: 3, lease: Duration::seconds(30)));
                 if ($admission->token === null) {
                     continue;
                 }

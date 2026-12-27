@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Rasuvaeff\ConcurrencyLimits\Tests;
 
+use Rasuvaeff\ConcurrencyLimits\AdmissionRequest;
 use Rasuvaeff\ConcurrencyLimits\ClosedWindow;
 use Rasuvaeff\ConcurrencyLimits\EstimateSnapshot;
 use Rasuvaeff\ConcurrencyLimits\LimitEstimate;
@@ -31,13 +32,14 @@ final class RedisAdaptiveStoreTest
     public function acquirePacksHashTaggedKeysAndParsesAdmission(): void
     {
         $runner = new FakeScriptRunner([[1, 5, 3]]);
-        $admission = (new RedisAdaptiveStore($runner))->acquire('svc', 20, Duration::millis(1_500));
+        $admission = (new RedisAdaptiveStore($runner))->acquire('svc', new AdmissionRequest(initialLimit: 20, lease: Duration::millis(1_500), sharePercent: 70));
 
         Assert::same($runner->calls[0]['keys'], ['concurrency-limits:{svc}:slots', 'concurrency-limits:{svc}:state']);
         Assert::same(\array_slice($runner->calls[0]['args'], 0, 2), [20, 1_500_000]);
         Assert::same(\strlen((string) $runner->calls[0]['args'][2]), 32);
         Assert::same($admission->token, $runner->calls[0]['args'][2]);
-        Assert::same([$admission->limit, $admission->inflight], [5, 3]);
+        Assert::same($runner->calls[0]['args'][3], 70);
+        Assert::same([$admission->limit, $admission->inflight, $admission->allowed], [5, 3, 3]);
         Assert::string($runner->calls[0]['script'])->contains("redis.call('ZADD', KEYS[1], now + tonumber(ARGV[2]), ARGV[3])");
     }
 
@@ -51,7 +53,7 @@ final class RedisAdaptiveStoreTest
 
     public function acquireParsesRejection(): void
     {
-        $admission = (new RedisAdaptiveStore(new FakeScriptRunner([[0, 4, 0]]), keyPrefix: 'p:'))->acquire('svc', 20, Duration::seconds(1));
+        $admission = (new RedisAdaptiveStore(new FakeScriptRunner([[0, 4, 0]]), keyPrefix: 'p:'))->acquire('svc', new AdmissionRequest(initialLimit: 20, lease: Duration::seconds(1)));
 
         Assert::null($admission->token);
         Assert::same([$admission->limit, $admission->inflight], [4, 0]);
@@ -131,7 +133,7 @@ final class RedisAdaptiveStoreTest
 
         Assert::same($store->limit('svc', 20), 7);
         Assert::same($store->activeCount('svc'), 0);
-        Assert::same($store->acquire('svc', 20, Duration::seconds(1))->inflight, 1);
+        Assert::same($store->acquire('svc', new AdmissionRequest(initialLimit: 20, lease: Duration::seconds(1)))->inflight, 1);
     }
 
     #[DataProvider('garbledLimitProvider')]
@@ -229,7 +231,7 @@ final class RedisAdaptiveStoreTest
     {
         Expect::exception(\UnexpectedValueException::class)->withMessage('Unexpected Redis script reply');
 
-        (new RedisAdaptiveStore(new FakeScriptRunner([$reply])))->acquire('svc', 20, Duration::seconds(1));
+        (new RedisAdaptiveStore(new FakeScriptRunner([$reply])))->acquire('svc', new AdmissionRequest(initialLimit: 20, lease: Duration::seconds(1)));
     }
 
     public static function unexpectedReplyProvider(): iterable

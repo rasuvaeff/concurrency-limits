@@ -22,7 +22,8 @@ Netflix [concurrency-limits](https://github.com/Netflix/concurrency-limits).
 ## Requirements
 
 - PHP 8.3+
-- [`rasuvaeff/bulkhead`](https://github.com/rasuvaeff/bulkhead) ^1.4 — the `Bulkhead` interface and `BulkheadFullException`
+- [`rasuvaeff/bulkhead`](https://github.com/rasuvaeff/bulkhead) ^1.5 — the `Bulkhead` interface and `BulkheadFullException`
+- [`rasuvaeff/context`](https://github.com/rasuvaeff/context) ^1.0 — the budget that caps waiting
 - optional: `ext-apcu` (`ApcuAdaptiveStore`), `ext-redis` or `predis/predis` (`RedisAdaptiveStore`), `psr/http-server-middleware` + a PSR-17 factory (`LoadSheddingMiddleware`)
 - [`rasuvaeff/duration`](https://github.com/rasuvaeff/duration) ^1.1
 
@@ -52,8 +53,8 @@ $bulkhead = new AdaptiveBulkhead(
 $result = $bulkhead->call(static fn() => $client->charge($order));
 ```
 
-Every call takes a slot under the current limit (fast-fail, no waiting) and
-releases it with a sample. The caller whose sample closes a window applies the
+Every call takes a slot under the current limit and releases it with a sample.
+Without a free slot it is rejected at once, or [waits](#waiting-for-a-slot). The caller whose sample closes a window applies the
 algorithm and publishes the new limit:
 
 | Window outcome | AIMD |
@@ -73,6 +74,71 @@ The result is always clamped to `[minLimit, maxLimit]`.
 | throws anything else (validation, 404) | none — it says nothing about load |
 | outlives its `lease` (returned or not) | `dropped = true`, real round trip — its slot was already reclaimed |
 | rejected with `BulkheadFullException` | none |
+
+### Priorities
+
+`withShare()` returns the same bulkhead — same name, limit and slots — for
+calls that may fill only a part of the limit. Under overload they are the first
+to be rejected:
+
+```php
+$batch = $bulkhead->withShare(percent: 60);
+
+$bulkhead->call($charge);  // admitted while live slots < limit
+$batch->call($syncReport); // admitted while live slots < 60% of the limit
+```
+
+The share is rounded down to at least one slot and counts **all** live slots of
+the name, not only those of its own priority. A later `withShare()` replaces the
+earlier one. `limit()` stays the whole limit; `availableSlots()` and
+`BulkheadFullException::$maxConcurrent` reflect the share.
+
+- **It is a ceiling, not a reservation.** Important calls may take every slot,
+  and then background calls do not get in at all. (Netflix partitions work the
+  other way round: they guarantee a minimum and exceed the total limit for it.)
+- **A small limit is a coarse one.** With a limit of 1 all shares are equal.
+- **A share of 50 or less cannot raise the limit on its own.** The algorithms
+  raise it only while at least half of it is in use: at a limit of 21 a 50%
+  share stops at 10 slots, and 11 are needed. Until more important calls arrive,
+  the limit does not grow.
+- **Background load alone inflates the limit.** AIMD raises it until the calls
+  themselves reach about twice the capacity C, so with a share `s` it settles
+  near `2C / s`: about 3.3C at 60% instead of 2C (simulated). Important calls
+  arriving then are admitted up to that limit until AIMD backs off. Set
+  `maxLimit` to what the downstream survives.
+
+### Waiting for a slot
+
+```php
+use Rasuvaeff\ConcurrencyLimits\WaitPolicy;
+
+$bulkhead = new AdaptiveBulkhead(
+    name: 'payments-api',
+    algorithm: new AimdLimit(timeout: Duration::millis(300)),
+    store: new ApcuAdaptiveStore(),
+    lease: Duration::seconds(30),
+    wait: new WaitPolicy(maxWait: Duration::millis(200)),
+);
+```
+
+A call without a slot tries again every `pollInterval` ± jitter and is rejected
+with `BulkheadFullException` (`$waited` tells how long it took) after `maxWait`.
+
+- **No queue and no order.** A freed slot goes to whoever asks first, and is
+  noticed up to one `pollInterval` late. Every attempt is one more store round
+  trip.
+- **A waiting call occupies its PHP worker.** Under PHP-FPM keep `maxWait`
+  short, or the queue only moves from the downstream into your worker pool.
+- **Waiting is not part of the round trip**, so it does not lower the limit.
+- **`InMemoryAdaptiveStore` needs concurrency inside the process** (fibers,
+  Swoole coroutines with a matching `sleeper`). In a plain synchronous process
+  nobody can free a slot while the only thread sleeps.
+- `withContext()` (called by a `rasuvaeff/resilience` pipeline with `context:`)
+  caps the wait by the remaining budget. An expired or cancelled context takes
+  no slot and throws `ContextExpiredException` or `ContextCancelledException`,
+  never `BulkheadFullException`.
+- `onAccepted` and `onRejected` receive the name, the time waited and the share:
+  enough to see whether waiting helps and which priority is being shed.
 
 ### Choosing a store
 
@@ -135,8 +201,14 @@ window until `inflight < limit / 2` — about twice the demand, capped by
 | `AdaptiveBulkhead` | `name` | required | `/^[A-Za-z0-9_.:-]+\z/` — becomes a store key |
 | | `lease` | required | TTL of a held slot |
 | | `isDrop` | none | which exceptions signal overload |
-| | `clock` | `hrtime()` | monotonic microseconds for round trips; inject one in tests |
+| | `clock` | `hrtime()` | monotonic microseconds for round trips and waiting; inject one in tests |
 | | `observer` | none | `LimitObserver::limitChanged(name, previous, current)` on every change of the enforced limit |
+| | `wait` | none | `WaitPolicy`; none = reject at once |
+| | `sleeper` | `usleep()` | `Rasuvaeff\Bulkhead\Sleeper\SleeperInterface`; `FakeSleeper` in tests |
+| | `onAccepted` / `onRejected` | none | `Closure(string $name, Duration $waited, int $sharePercent)` |
+| `WaitPolicy` | `maxWait` | required | > 0 |
+| | `pollInterval` | 50 ms | > 0 |
+| | `pollJitter` | 0.5 | `[0, 1]`; each pause varies within ±(jitter × interval) |
 | `InMemoryAdaptiveStore` | `clock` | `hrtime()` | window time and leases; pass the bulkhead's fake clock in tests |
 | `ApcuAdaptiveStore` | `keyPrefix` | `concurrency-limits:` | |
 | | `lockMaxAttempts` / `lockRetryMicros` | 100 / 1000 | ~100 ms spin budget, as `ApcuBulkheadStore` |
@@ -162,6 +234,15 @@ use Rasuvaeff\ConcurrencyLimits\LoadSheddingMiddleware;
 $middleware = new LoadSheddingMiddleware($bulkhead, $responseFactory, retryAfterSeconds: 2);
 ```
 
+A closure picks the bulkhead per request:
+
+```php
+$middleware = new LoadSheddingMiddleware(
+    static fn(ServerRequestInterface $request): Bulkhead => str_starts_with($request->getUri()->getPath(), '/export') ? $batch : $bulkhead,
+    $responseFactory,
+);
+```
+
 Full → `503 Service Unavailable` with `Retry-After`. Like Netflix's servlet
 filter it looks at exceptions only: a handler that returns a 5xx response is a
 successful call; exceptions propagate and the bulkhead's `isDrop` decides
@@ -171,7 +252,8 @@ whether they signal overload. Any `Bulkhead` works, not only the adaptive one.
 
 | Class | Description |
 |---|---|
-| `AdaptiveBulkhead` | `call()`, `availableSlots()`, `limit()`, `name()` |
+| `AdaptiveBulkhead` | `call()`, `withShare()`, `withContext()`, `availableSlots()`, `limit()`, `name()` |
+| `WaitPolicy` | how long and how often a call retries for a slot; `pause()` |
 | `LimitAlgorithm` | interface: `initial(): LimitEstimate`, `update(LimitEstimate, Sample): LimitEstimate` |
 | `LimitEstimate` | fractional limit plus the algorithm's own state (Vegas baseline, Gradient2 average); `limit()` is the enforced integer |
 | `AimdLimit` | additive increase, multiplicative decrease |
@@ -185,11 +267,12 @@ whether they signal overload. Any `Bulkhead` works, not only the adaptive one.
 | `ApcuAdaptiveStore` | per-host store; `isAvailable()` |
 | `RedisAdaptiveStore` | cluster-wide store over a `Redis\RedisScriptRunner` |
 | `Redis\PhpRedisScriptRunner`, `Redis\PredisScriptRunner` | Lua runners for ext-redis and predis |
-| `Admission` | `token` (null = rejected), enforced `limit`, `inflight` including the call |
+| `AdmissionRequest` | what `acquire()` is asked for: `initialLimit`, `lease`, `sharePercent`; `allowed(limit)` = slots this share may fill |
+| `Admission` | `token` (null = rejected), enforced `limit`, `inflight` including the call, `allowed` for its share |
 | `ClosedWindow` | aggregate sample + the `EstimateSnapshot` to apply it to |
 | `EstimateSnapshot` | stored estimate (null until first publish) + version |
 | `LimitObserver` | interface: `limitChanged(name, previous, current)` |
-| `LoadSheddingMiddleware` | PSR-15: 503 + `Retry-After` when full |
+| `LoadSheddingMiddleware` | PSR-15: 503 + `Retry-After` when full; takes a `Bulkhead` or a closure choosing one per request |
 
 ## Security
 
@@ -207,6 +290,9 @@ whether they signal overload. Any `Bulkhead` works, not only the adaptive one.
 - **Redis window time is Redis `TIME`** (wall clock): a clock step on the Redis
   host can close a window early or late. Round trips are always measured in
   PHP with `hrtime()`.
+- **A priority taken from the client is not a priority.** Pick the share from
+  something the server knows (route, authenticated client), not from a header
+  anyone can send.
 - `name` is validated before it reaches a Redis/APCu key.
 
 ## Examples
@@ -220,6 +306,7 @@ documented public API.
 | `basic.php` | AIMD under a simulated clock: grows while healthy, shrinks when latency passes the timeout, grows back | no |
 | `overload.php` | AIMD, Vegas and Gradient2 side by side through a capacity drop and recovery of a simulated downstream | no |
 | `middleware.php` | `LoadSheddingMiddleware`: 200 with a free slot, 503 + `Retry-After` when full | no |
+| `priorities.php` | `withShare()` and `WaitPolicy`: batch calls are shed first, a waiting call gets a freed slot | no |
 | `apcu.php` | Two bulkheads sharing slots and the limit through APCu, as two FPM workers would | no (needs `ext-apcu`) |
 | `redis.php` | Cluster-wide limit in Redis via predis; `LimitObserver` prints each change | yes |
 

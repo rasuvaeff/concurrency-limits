@@ -6,7 +6,6 @@ namespace Rasuvaeff\ConcurrencyLimits;
 
 use Rasuvaeff\ConcurrencyLimits\Internal\MonotonicClock;
 use Rasuvaeff\ConcurrencyLimits\Internal\StoreRecord;
-use Rasuvaeff\Duration\Duration;
 
 /**
  * State of one PHP process. Adapts only where the process outlives a request
@@ -32,11 +31,10 @@ final class InMemoryAdaptiveStore implements AdaptiveStore
     }
 
     #[\Override]
-    public function acquire(string $name, int $initialLimit, Duration $lease): Admission
+    public function acquire(string $name, AdmissionRequest $request): Admission
     {
         [$this->records[$name], $admission] = $this->record($name)->acquire(
-            initialLimit: $initialLimit,
-            lease: $lease,
+            request: $request,
             nowMicros: ($this->clock)(),
             token: bin2hex(random_bytes(16)),
         );

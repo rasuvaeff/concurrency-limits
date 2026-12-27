@@ -10,13 +10,15 @@ composer require rasuvaeff/concurrency-limits
 
 ## Rules
 
-- `AdaptiveBulkhead` implements `Rasuvaeff\Bulkhead\Bulkhead`, throws `Rasuvaeff\Bulkhead\BulkheadFullException` when full (fast-fail, no waiting). Works in `rasuvaeff/resilience` `Pipeline::bulkhead()`.
+- `AdaptiveBulkhead` implements `Rasuvaeff\Bulkhead\Bulkhead`, throws `Rasuvaeff\Bulkhead\BulkheadFullException` when full: at once, or after `WaitPolicy::$maxWait`. Implements `ContextAwareBulkhead`: `withContext()` caps the wait by the budget, a terminated context throws `ContextExpiredException`/`ContextCancelledException`. Works in `rasuvaeff/resilience` `Pipeline::bulkhead()`.
 - Slots, the open window and the estimate of a name live together in an `AdaptiveStore`: `InMemoryAdaptiveStore` (per process — does NOT adapt under PHP-FPM), `ApcuAdaptiveStore` (per host, FPM), `RedisAdaptiveStore` (per cluster, 2 round trips per call + 1 per closed window).
 - Window time is the store's clock (Redis `TIME` for Redis); round trips are `hrtime()` in PHP. In tests pass the same fake clock to `InMemoryAdaptiveStore(clock:)` and `AdaptiveBulkhead(clock:)`.
 - Stores fail closed: busy APCu lock → rejected; Redis error → exception from `call()`.
 - Samples: success → not dropped; exception accepted by `isDrop` → dropped; other exception → no sample (unless the call outlived its lease); call longer than `lease` → dropped with real round trip; rejected call → no sample.
 - The limit only learns from admitted calls: keep `minLimit` above the number of slots long-running calls keep held, or the limiter can starve.
 - `AimdLimit::timeout` is required (latency budget). Defaults: initial 20, min 1, max 200, backoffRatio 0.9 in [0.5, 1).
+- Priorities: `$bulkhead->withShare(percent: 60)` — same name, limit and slots, admitted only while ALL live slots < 60% of the limit (rounded down, ≥ 1). A ceiling, not a reservation; a later share replaces the earlier. A share ≤ 50 alone cannot raise the limit; a larger share `s` alone settles AIMD near 2C/s (3.3C at 60%), so set `maxLimit`.
+- Waiting polls, there is no queue; it blocks the PHP worker (short `maxWait` under FPM), is not part of the round trip, and is pointless with `InMemoryAdaptiveStore` in a synchronous process.
 - Window closes after `size` (10) samples AND `minDuration` (1 s); aggregate = average round trip, peak inflight, any drop.
 - Times are microseconds. Inject `clock: \Closure(): int` in tests; default is `hrtime()`.
 - Name must match `/^[A-Za-z0-9_.:-]+\z/`.
@@ -27,6 +29,7 @@ composer require rasuvaeff/concurrency-limits
 use Rasuvaeff\ConcurrencyLimits\AdaptiveBulkhead;
 use Rasuvaeff\ConcurrencyLimits\AimdLimit;
 use Rasuvaeff\ConcurrencyLimits\ApcuAdaptiveStore;
+use Rasuvaeff\ConcurrencyLimits\WaitPolicy;
 use Rasuvaeff\ConcurrencyLimits\WindowPolicy;
 use Rasuvaeff\Duration\Duration;
 
@@ -38,11 +41,16 @@ $bulkhead = new AdaptiveBulkhead(
     window: new WindowPolicy(size: 10, minDuration: Duration::seconds(1)),
     isDrop: static fn(\Throwable $e): bool => $e instanceof TimeoutException,
     observer: null,                  // ?LimitObserver: limitChanged(name, previous, current)
+    wait: new WaitPolicy(maxWait: Duration::millis(200), pollInterval: Duration::millis(50), pollJitter: 0.5), // null = reject at once
+    sleeper: null,                   // ?Rasuvaeff\Bulkhead\Sleeper\SleeperInterface, FakeSleeper in tests
+    onAccepted: null,                // ?Closure(string $name, Duration $waited, int $sharePercent)
+    onRejected: null,                // same
 );
 
 $bulkhead->call(static fn(): string => 'ok'); // throws BulkheadFullException when full
-$bulkhead->limit();          // positive-int, current limit
-$bulkhead->availableSlots(); // int >= 0
+$bulkhead->withShare(percent: 60)->call($batchJob); // less important: rejected first
+$bulkhead->limit();          // positive-int, current whole limit
+$bulkhead->availableSlots(); // int >= 0, within the share
 $bulkhead->name();
 ```
 
@@ -55,10 +63,11 @@ Building blocks:
 - `Gradient2Limit(initialLimit 20, minLimit 1, maxLimit 200, smoothing 0.2, queueSize 4, longWindow 600, rttTolerance 1.5)`: long = average of the first 10 windows, then EMA (2/(window+1)), cut to 95% when > 2× short; gradient = clamp(tolerance × long/short, 0.5, 1); next = limit × gradient + queueSize, smoothed; inflight < limit/2 → hold. Ignores drops.
 - `Sample(rttMicros, inflight, dropped = false)`.
 - `SampleWindow`: `add(Sample, nowMicros)`, `isReady(WindowPolicy, nowMicros)`, `aggregate(): Sample`.
-- `AdaptiveStore` (interface): `acquire(name, positive-int initialLimit, Duration lease): Admission`; `release(name, token, ?Sample, WindowPolicy): ?ClosedWindow` (the closing caller claims the window, already reset); `publish(name, int expectedVersion, LimitEstimate): ?EstimateSnapshot` (null = stored, else the current snapshot); `limit(name, initialLimit)`; `activeCount(name)`.
-- `Admission`: `?token` (null = rejected), `limit`, `inflight` (including the call; 0 when rejected).
+- `AdaptiveStore` (interface): `acquire(name, AdmissionRequest): Admission`; `release(name, token, ?Sample, WindowPolicy): ?ClosedWindow` (the closing caller claims the window, already reset); `publish(name, int expectedVersion, LimitEstimate): ?EstimateSnapshot` (null = stored, else the current snapshot); `limit(name, initialLimit)`; `activeCount(name)`.
+- `AdmissionRequest(int $initialLimit ≥ 1, Duration $lease > 0, int $sharePercent = 100 in 1..100)`: `allowed(int $limit): positive-int` = `max(1, floor(limit × share / 100))`; a custom store rejects when live slots ≥ `allowed(limit)`.
+- `Admission`: `?token` (null = rejected), `limit`, `inflight` (including the call; 0 when rejected), `allowed`. Factories `admitted(token, limit, inflight, allowed)`, `rejected(limit, allowed)`.
 - `ClosedWindow(Sample $aggregate, EstimateSnapshot $basis)`; `EstimateSnapshot(?LimitEstimate $estimate, int $version)` — estimate null until the first publish.
 - `InMemoryAdaptiveStore(?\Closure $clock)`; `ApcuAdaptiveStore(keyPrefix 'concurrency-limits:', lockMaxAttempts 100, lockRetryMicros 1000, ?Duration stateTtl ≥ 1 s = 1 day, ?\Closure clock)`, `::isAvailable()`; `RedisAdaptiveStore(Redis\RedisScriptRunner, keyPrefix, ?Duration stateTtl ≥ 1 ms = 1 day)`, keys `prefix{name}:slots|state`; garbled replies → `UnexpectedValueException`.
 - `Redis\RedisScriptRunner` (interface): `run(script, list<string> keys, list<int|string> args): mixed`; `PhpRedisScriptRunner(\Redis)`, `PredisScriptRunner(Predis\ClientInterface)` — EVALSHA with EVAL fallback.
 - `LimitObserver` (interface): `limitChanged(string $name, int $previous, int $current)`.
-- `LoadSheddingMiddleware(Bulkhead $bulkhead, ResponseFactoryInterface $responses, int $retryAfterSeconds = 1)`: PSR-15; full → 503 + `Retry-After`; handler exceptions propagate; a 5xx response is not a drop.
+- `LoadSheddingMiddleware(Bulkhead|Closure(ServerRequestInterface): Bulkhead $bulkhead, ResponseFactoryInterface $responses, int $retryAfterSeconds = 1)`: PSR-15; full → 503 + `Retry-After`; handler exceptions propagate; a 5xx response is not a drop.

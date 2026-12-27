@@ -65,16 +65,17 @@ final readonly class ApcuAdaptiveStore implements AdaptiveStore
     }
 
     #[\Override]
-    public function acquire(string $name, int $initialLimit, Duration $lease): Admission
+    public function acquire(string $name, AdmissionRequest $request): Admission
     {
         if (!$this->lock($name)) {
-            return Admission::rejected(limit: $this->read($name)->limit($initialLimit));
+            $limit = $this->read($name)->limit($request->initialLimit);
+
+            return Admission::rejected(limit: $limit, allowed: $request->allowed($limit));
         }
 
         try {
             [$record, $admission] = $this->read($name)->acquire(
-                initialLimit: $initialLimit,
-                lease: $lease,
+                request: $request,
                 nowMicros: ($this->clock)(),
                 token: bin2hex(random_bytes(16)),
             );

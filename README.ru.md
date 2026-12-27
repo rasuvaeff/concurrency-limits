@@ -22,7 +22,8 @@ Netflix [concurrency-limits](https://github.com/Netflix/concurrency-limits).
 ## Требования
 
 - PHP 8.3+
-- [`rasuvaeff/bulkhead`](https://github.com/rasuvaeff/bulkhead) ^1.4 — интерфейс `Bulkhead` и `BulkheadFullException`
+- [`rasuvaeff/bulkhead`](https://github.com/rasuvaeff/bulkhead) ^1.5 — интерфейс `Bulkhead` и `BulkheadFullException`
+- [`rasuvaeff/context`](https://github.com/rasuvaeff/context) ^1.0 — бюджет, который ограничивает ожидание
 - по желанию: `ext-apcu` (`ApcuAdaptiveStore`), `ext-redis` или `predis/predis` (`RedisAdaptiveStore`), `psr/http-server-middleware` + фабрика PSR-17 (`LoadSheddingMiddleware`)
 - [`rasuvaeff/duration`](https://github.com/rasuvaeff/duration) ^1.1
 
@@ -52,8 +53,8 @@ $bulkhead = new AdaptiveBulkhead(
 $result = $bulkhead->call(static fn() => $client->charge($order));
 ```
 
-Каждый вызов берёт слот в пределах текущего лимита (сразу отказ, без ожидания)
-и освобождает его вместе с сэмплом. Тот, чей сэмпл закрыл окно, применяет
+Каждый вызов берёт слот в пределах текущего лимита и освобождает его вместе с
+сэмплом. Если слота нет, вызов отклоняется сразу или [ждёт](#ожидание-слота). Тот, чей сэмпл закрыл окно, применяет
 алгоритм и публикует новый лимит:
 
 | Итог окна | AIMD |
@@ -73,6 +74,70 @@ $result = $bulkhead->call(static fn() => $client->charge($order));
 | бросил что-то другое (валидация, 404) | нет — о нагрузке это ничего не говорит |
 | пережил свою аренду `lease` (с результатом или без) | `dropped = true` с настоящим временем — его слот уже отобран |
 | отклонён с `BulkheadFullException` | нет |
+
+### Приоритеты
+
+`withShare()` возвращает тот же bulkhead — то же имя, лимит и слоты — для
+вызовов, которым доступна только часть лимита. При перегрузке их отклоняют
+первыми:
+
+```php
+$batch = $bulkhead->withShare(percent: 60);
+
+$bulkhead->call($charge);  // проходит, пока занято меньше лимита
+$batch->call($syncReport); // проходит, пока занято меньше 60% лимита
+```
+
+Доля округляется вниз, но не меньше одного слота, и сравнивается со **всеми**
+занятыми слотами имени, а не только со слотами своего приоритета. Повторный
+`withShare()` заменяет прежнюю долю. `limit()` остаётся полным лимитом, а
+`availableSlots()` и `BulkheadFullException::$maxConcurrent` учитывают долю.
+
+- **Это потолок, а не бронь.** Важные вызовы могут занять все слоты, и тогда
+  фоновые не пройдут совсем. (Разделы Netflix устроены наоборот: гарантируют
+  минимум и ради него превышают общий лимит.)
+- **При малом лимите доля грубая.** При лимите 1 все доли равны.
+- **Доля 50 и меньше сама лимит не поднимет.** Алгоритмы поднимают его, только
+  пока занята хотя бы половина: при лимите 21 доля 50% останавливается на 10
+  слотах, а нужно 11. Пока не придут более важные вызовы, лимит не растёт.
+- **Одна фоновая нагрузка завышает лимит.** AIMD поднимает его, пока сами вызовы
+  не займут около двух ёмкостей C, поэтому при доле `s` лимит устанавливается
+  около `2C / s`: примерно 3,3C при 60% вместо 2C (по симуляции). Пришедшие
+  затем важные вызовы допускаются до этого лимита, пока AIMD его не снизит.
+  Задайте `maxLimit` по тому, что выдержит зависимость.
+
+### Ожидание слота
+
+```php
+use Rasuvaeff\ConcurrencyLimits\WaitPolicy;
+
+$bulkhead = new AdaptiveBulkhead(
+    name: 'payments-api',
+    algorithm: new AimdLimit(timeout: Duration::millis(300)),
+    store: new ApcuAdaptiveStore(),
+    lease: Duration::seconds(30),
+    wait: new WaitPolicy(maxWait: Duration::millis(200)),
+);
+```
+
+Вызов без слота повторяет попытку каждые `pollInterval` ± разброс, а через
+`maxWait` отклоняется с `BulkheadFullException` (`$waited` — сколько он ждал).
+
+- **Очереди и порядка нет.** Освободившийся слот достаётся тому, кто спросил
+  первым, и замечается с задержкой до одного `pollInterval`. Каждая попытка —
+  ещё одно обращение к хранилищу.
+- **Ждущий вызов занимает PHP-воркер.** Под PHP-FPM держите `maxWait` коротким,
+  иначе очередь просто переедет от зависимости в ваш пул воркеров.
+- **Ожидание не входит во время вызова**, поэтому лимит не снижает.
+- **`InMemoryAdaptiveStore` требует параллельности внутри процесса** (файберы,
+  корутины Swoole с подходящим `sleeper`). В обычном синхронном процессе слот
+  освободить некому, пока единственный поток спит.
+- `withContext()` (его вызывает pipeline из `rasuvaeff/resilience` с `context:`)
+  ограничивает ожидание остатком бюджета. Истёкший или отменённый контекст слот
+  не берёт и бросает `ContextExpiredException` или `ContextCancelledException`,
+  но не `BulkheadFullException`.
+- `onAccepted` и `onRejected` получают имя, время ожидания и долю: видно,
+  помогает ли ожидание и какой приоритет отклоняют.
 
 ### Выбор хранилища
 
@@ -136,8 +201,14 @@ Gradient2 за ёмкостью не следит: он снижает лими�
 | `AdaptiveBulkhead` | `name` | обязателен | `/^[A-Za-z0-9_.:-]+\z/` — становится ключом хранилища |
 | | `lease` | обязателен | TTL занятого слота |
 | | `isDrop` | ничего | какие исключения означают перегрузку |
-| | `clock` | `hrtime()` | монотонные микросекунды для времени вызова; в тестах подставить свои |
+| | `clock` | `hrtime()` | монотонные микросекунды для времени вызова и ожидания; в тестах подставить свои |
 | | `observer` | ничего | `LimitObserver::limitChanged(name, previous, current)` при каждом изменении применяемого лимита |
+| | `wait` | ничего | `WaitPolicy`; без неё отказ сразу |
+| | `sleeper` | `usleep()` | `Rasuvaeff\Bulkhead\Sleeper\SleeperInterface`; в тестах `FakeSleeper` |
+| | `onAccepted` / `onRejected` | ничего | `Closure(string $name, Duration $waited, int $sharePercent)` |
+| `WaitPolicy` | `maxWait` | обязателен | > 0 |
+| | `pollInterval` | 50 мс | > 0 |
+| | `pollJitter` | 0.5 | `[0, 1]`; каждая пауза меняется в пределах ±(разброс × интервал) |
 | `InMemoryAdaptiveStore` | `clock` | `hrtime()` | время окна и аренды; в тестах передайте те же поддельные часы, что и bulkhead |
 | `ApcuAdaptiveStore` | `keyPrefix` | `concurrency-limits:` | |
 | | `lockMaxAttempts` / `lockRetryMicros` | 100 / 1000 | бюджет ожидания замка ~100 мс, как у `ApcuBulkheadStore` |
@@ -163,6 +234,15 @@ use Rasuvaeff\ConcurrencyLimits\LoadSheddingMiddleware;
 $middleware = new LoadSheddingMiddleware($bulkhead, $responseFactory, retryAfterSeconds: 2);
 ```
 
+Замыкание выбирает bulkhead для каждого запроса:
+
+```php
+$middleware = new LoadSheddingMiddleware(
+    static fn(ServerRequestInterface $request): Bulkhead => str_starts_with($request->getUri()->getPath(), '/export') ? $batch : $bulkhead,
+    $responseFactory,
+);
+```
+
 Нет слота → `503 Service Unavailable` с `Retry-After`. Как и сервлет-фильтр
 Netflix, смотрит только на исключения: обработчик, вернувший ответ 5xx, — это
 успешный вызов; исключения пробрасываются, а `isDrop` bulkhead решает, считать
@@ -172,7 +252,8 @@ Netflix, смотрит только на исключения: обработч
 
 | Класс | Описание |
 |---|---|
-| `AdaptiveBulkhead` | `call()`, `availableSlots()`, `limit()`, `name()` |
+| `AdaptiveBulkhead` | `call()`, `withShare()`, `withContext()`, `availableSlots()`, `limit()`, `name()` |
+| `WaitPolicy` | сколько и как часто вызов повторяет попытку взять слот; `pause()` |
 | `LimitAlgorithm` | интерфейс: `initial(): LimitEstimate`, `update(LimitEstimate, Sample): LimitEstimate` |
 | `LimitEstimate` | дробный лимит плюс собственное состояние алгоритма (baseline Vegas, среднее Gradient2); `limit()` — применяемое целое |
 | `AimdLimit` | аддитивный рост, мультипликативное снижение |
@@ -186,11 +267,12 @@ Netflix, смотрит только на исключения: обработч
 | `ApcuAdaptiveStore` | хранилище одного хоста; `isAvailable()` |
 | `RedisAdaptiveStore` | хранилище на весь кластер поверх `Redis\RedisScriptRunner` |
 | `Redis\PhpRedisScriptRunner`, `Redis\PredisScriptRunner` | Lua-раннеры для ext-redis и predis |
-| `Admission` | `token` (null — отказ), применяемый `limit`, `inflight` вместе с этим вызовом |
+| `AdmissionRequest` | что просят у `acquire()`: `initialLimit`, `lease`, `sharePercent`; `allowed(limit)` — сколько слотов доступно этой доле |
+| `Admission` | `token` (null — отказ), применяемый `limit`, `inflight` вместе с этим вызовом, `allowed` для его доли |
 | `ClosedWindow` | агрегированный сэмпл + `EstimateSnapshot`, к которому его применить |
 | `EstimateSnapshot` | сохранённая оценка (null до первой публикации) + версия |
 | `LimitObserver` | интерфейс: `limitChanged(name, previous, current)` |
-| `LoadSheddingMiddleware` | PSR-15: 503 + `Retry-After`, когда слотов нет |
+| `LoadSheddingMiddleware` | PSR-15: 503 + `Retry-After`, когда слотов нет; принимает `Bulkhead` или замыкание, выбирающее его для запроса |
 
 ## Безопасность
 
@@ -209,6 +291,9 @@ Netflix, смотрит только на исключения: обработч
 - **Время окна в Redis — это Redis `TIME`** (настенные часы): скачок часов на
   хосте Redis может закрыть окно раньше или позже. Время вызова всегда
   меряется в PHP через `hrtime()`.
+- **Приоритет, который прислал клиент, — не приоритет.** Выбирайте долю по тому,
+  что знает сервер (маршрут, проверенный клиент), а не по заголовку, который
+  может прислать кто угодно.
 - `name` проверяется до того, как станет ключом Redis/APCu.
 
 ## Примеры
@@ -222,6 +307,7 @@ Netflix, смотрит только на исключения: обработч
 | `basic.php` | AIMD на симулированных часах: рост без перегрузки, снижение при задержке выше таймаута, восстановление | нет |
 | `overload.php` | AIMD, Vegas и Gradient2 рядом: падение ёмкости симулированной зависимости и восстановление | нет |
 | `middleware.php` | `LoadSheddingMiddleware`: 200 при свободном слоте, 503 + `Retry-After`, когда слотов нет | нет |
+| `priorities.php` | `withShare()` и `WaitPolicy`: фоновые вызовы отклоняют первыми, ждущий получает освободившийся слот | нет |
 | `apcu.php` | Два bulkhead делят слоты и лимит через APCu, как два воркера FPM | нет (нужен `ext-apcu`) |
 | `redis.php` | Общий лимит на кластер в Redis через predis; `LimitObserver` печатает каждое изменение | да |
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Rasuvaeff\ConcurrencyLimits\Tests\Support;
 
 use Rasuvaeff\ConcurrencyLimits\AdaptiveStore;
+use Rasuvaeff\ConcurrencyLimits\AdmissionRequest;
 use Rasuvaeff\ConcurrencyLimits\ClosedWindow;
 use Rasuvaeff\ConcurrencyLimits\EstimateSnapshot;
 use Rasuvaeff\ConcurrencyLimits\LimitEstimate;
@@ -26,9 +27,9 @@ trait AdaptiveStoreContract
     public function admitsUpToTheLimitCountingItselfThenRejects(): void
     {
         $store = $this->store();
-        $first = $store->acquire('svc', 2, Duration::seconds(30));
-        $second = $store->acquire('svc', 2, Duration::seconds(30));
-        $third = $store->acquire('svc', 2, Duration::seconds(30));
+        $first = $store->acquire('svc', new AdmissionRequest(initialLimit: 2, lease: Duration::seconds(30)));
+        $second = $store->acquire('svc', new AdmissionRequest(initialLimit: 2, lease: Duration::seconds(30)));
+        $third = $store->acquire('svc', new AdmissionRequest(initialLimit: 2, lease: Duration::seconds(30)));
 
         Assert::same([$first->inflight, $first->limit], [1, 2]);
         Assert::same([$second->inflight, $second->limit], [2, 2]);
@@ -39,24 +40,57 @@ trait AdaptiveStoreContract
         Assert::same($store->activeCount('svc'), 2);
     }
 
+    public function aSmallerShareIsRejectedWhileTheWholeLimitStillAdmits(): void
+    {
+        $store = $this->store();
+        $batch = new AdmissionRequest(initialLimit: 5, lease: Duration::seconds(30), sharePercent: 60);
+        $all = new AdmissionRequest(initialLimit: 5, lease: Duration::seconds(30));
+
+        $first = $store->acquire('svc', $batch);
+        Assert::same([$first->limit, $first->allowed, $first->inflight], [5, 3, 1]);
+        $store->acquire('svc', $all);
+        $store->acquire('svc', $all);
+
+        $rejected = $store->acquire('svc', $batch);
+        Assert::same([$rejected->token, $rejected->limit, $rejected->allowed], [null, 5, 3]);
+        Assert::same($store->acquire('svc', $all)->inflight, 4);
+        Assert::same($store->acquire('svc', $all)->inflight, 5);
+        Assert::null($store->acquire('svc', $all)->token);
+    }
+
+    /**
+     * 0.29 × 100 is 28.999… in floating point: PHP and Lua must both say 29.
+     */
+    public function shareIsExactWhereFloatingPointIsNot(): void
+    {
+        $store = $this->store();
+        $request = new AdmissionRequest(initialLimit: 100, lease: Duration::seconds(30), sharePercent: 29);
+
+        for ($i = 1; $i <= 29; ++$i) {
+            Assert::same($store->acquire('svc', $request)->inflight, $i);
+        }
+
+        Assert::null($store->acquire('svc', $request)->token);
+    }
+
     public function releaseFreesTheSlot(): void
     {
         $store = $this->store();
-        $token = $store->acquire('svc', 1, Duration::seconds(30))->token ?? '';
+        $token = $store->acquire('svc', new AdmissionRequest(initialLimit: 1, lease: Duration::seconds(30)))->token ?? '';
 
         Assert::null($store->release('svc', $token, null, new WindowPolicy()));
         Assert::same($store->activeCount('svc'), 0);
-        Assert::true($store->acquire('svc', 1, Duration::seconds(30))->token !== null);
+        Assert::true($store->acquire('svc', new AdmissionRequest(initialLimit: 1, lease: Duration::seconds(30)))->token !== null);
     }
 
     public function expiredSlotIsReclaimed(): void
     {
         $store = $this->store();
-        $store->acquire('svc', 1, Duration::millis(1));
+        $store->acquire('svc', new AdmissionRequest(initialLimit: 1, lease: Duration::millis(1)));
         $this->wait(5_000);
 
         Assert::same($store->activeCount('svc'), 0);
-        Assert::same($store->acquire('svc', 1, Duration::seconds(30))->inflight, 1);
+        Assert::same($store->acquire('svc', new AdmissionRequest(initialLimit: 1, lease: Duration::seconds(30)))->inflight, 1);
     }
 
     public function unknownNameIsEnforcedAtTheInitialLimit(): void
@@ -70,10 +104,10 @@ trait AdaptiveStoreContract
     public function namesAreIsolated(): void
     {
         $store = $this->store();
-        $store->acquire('a', 1, Duration::seconds(30));
+        $store->acquire('a', new AdmissionRequest(initialLimit: 1, lease: Duration::seconds(30)));
         $store->publish('a', 0, new LimitEstimate(limit: 3.0));
 
-        Assert::true($store->acquire('b', 1, Duration::seconds(30))->token !== null);
+        Assert::true($store->acquire('b', new AdmissionRequest(initialLimit: 1, lease: Duration::seconds(30)))->token !== null);
         Assert::same($store->limit('b', 5), 5);
         Assert::same($store->activeCount('b'), 1);
     }
@@ -101,7 +135,7 @@ trait AdaptiveStoreContract
     {
         $store = $this->store();
         $policy = new WindowPolicy(size: 1, minDuration: Duration::zero());
-        $token = $store->acquire('svc', 5, Duration::seconds(30))->token ?? '';
+        $token = $store->acquire('svc', new AdmissionRequest(initialLimit: 5, lease: Duration::seconds(30)))->token ?? '';
 
         Assert::null($store->release('svc', $token, null, $policy));
         Assert::true($this->releaseWith($store, new Sample(rttMicros: 1, inflight: 1), $policy) instanceof ClosedWindow);
@@ -136,7 +170,7 @@ trait AdaptiveStoreContract
 
         Assert::null($store->publish('svc', 0, $estimate));
         Assert::same($store->limit('svc', 20), 2);
-        Assert::same($store->acquire('svc', 20, Duration::seconds(30))->limit, 2);
+        Assert::same($store->acquire('svc', new AdmissionRequest(initialLimit: 20, lease: Duration::seconds(30)))->limit, 2);
         Assert::equals($store->publish('svc', 0, new LimitEstimate(limit: 9.0)), new EstimateSnapshot(estimate: $estimate, version: 1));
 
         $policy = new WindowPolicy(size: 1, minDuration: Duration::zero());
@@ -158,7 +192,7 @@ trait AdaptiveStoreContract
 
     private function releaseWith(AdaptiveStore $store, Sample $sample, WindowPolicy $policy): ?ClosedWindow
     {
-        $token = $store->acquire('svc', 100, Duration::seconds(30))->token ?? '';
+        $token = $store->acquire('svc', new AdmissionRequest(initialLimit: 100, lease: Duration::seconds(30)))->token ?? '';
 
         return $store->release('svc', $token, $sample, $policy);
     }
