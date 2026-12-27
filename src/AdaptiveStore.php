@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Rasuvaeff\ConcurrencyLimits;
 
-use Rasuvaeff\Duration\Duration;
-
 /**
  * Slots, the sample window and the limit estimate of every limiter name, kept
  * together so that one atomic step admits a call and another releases it and
@@ -19,12 +17,11 @@ use Rasuvaeff\Duration\Duration;
 interface AdaptiveStore
 {
     /**
-     * Admits the call if live slots are below the enforced limit. A name the
-     * store has never seen is enforced at $initialLimit.
-     *
-     * @param positive-int $initialLimit
+     * Admits the call if live slots are below {@see AdmissionRequest::allowed()}
+     * of the enforced limit. A name the store has never seen is enforced at
+     * {@see AdmissionRequest::$initialLimit}.
      */
-    public function acquire(string $name, int $initialLimit, Duration $lease): Admission;
+    public function acquire(string $name, AdmissionRequest $request): Admission;
 
     /**
      * Frees the slot and, given a sample, adds it to the window. The caller whose

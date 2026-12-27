@@ -6,6 +6,7 @@ namespace Rasuvaeff\ConcurrencyLimits\Tests;
 
 use Rasuvaeff\ConcurrencyLimits\AdaptiveStore;
 use Rasuvaeff\ConcurrencyLimits\Admission;
+use Rasuvaeff\ConcurrencyLimits\AdmissionRequest;
 use Rasuvaeff\ConcurrencyLimits\ClosedWindow;
 use Rasuvaeff\ConcurrencyLimits\InMemoryAdaptiveStore;
 use Rasuvaeff\ConcurrencyLimits\Internal\StoreRecord;
@@ -49,7 +50,7 @@ final class InMemoryAdaptiveStoreTest
 
     public function slotExpiresExactlyAtItsLease(): void
     {
-        $this->store->acquire('svc', 1, Duration::micros(100));
+        $this->store->acquire('svc', new AdmissionRequest(initialLimit: 1, lease: Duration::micros(100)));
         $this->clock->advance(99);
         Assert::same($this->store->activeCount('svc'), 1);
 
@@ -71,7 +72,7 @@ final class InMemoryAdaptiveStoreTest
     public function defaultClockIsMonotonicMicroseconds(): void
     {
         $store = new InMemoryAdaptiveStore();
-        $store->acquire('svc', 1, Duration::millis(2));
+        $store->acquire('svc', new AdmissionRequest(initialLimit: 1, lease: Duration::millis(2)));
         Assert::same($store->activeCount('svc'), 1);
 
         $until = hrtime(as_number: true) + 2_100_000;

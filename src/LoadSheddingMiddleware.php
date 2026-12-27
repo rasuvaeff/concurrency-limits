@@ -26,24 +26,35 @@ use Rasuvaeff\Bulkhead\BulkheadFullException;
  */
 final readonly class LoadSheddingMiddleware implements MiddlewareInterface
 {
+    /** @var \Closure(ServerRequestInterface): Bulkhead */
+    private \Closure $choose;
+
     /**
+     * @param Bulkhead|(\Closure(ServerRequestInterface): Bulkhead) $bulkhead a closure picks one per request,
+     *        e.g. a {@see AdaptiveBulkhead::withShare()} for background traffic
      * @param int $retryAfterSeconds `Retry-After` value, ≥ 0
      */
     public function __construct(
-        private Bulkhead $bulkhead,
+        Bulkhead|\Closure $bulkhead,
         private ResponseFactoryInterface $responses,
         private int $retryAfterSeconds = 1,
     ) {
         if ($retryAfterSeconds < 0) {
             throw new \InvalidArgumentException('Retry after must be greater than or equal to 0');
         }
+
+        $this->choose = $bulkhead instanceof Bulkhead
+            ? static fn(ServerRequestInterface $request): Bulkhead => $bulkhead
+            : $bulkhead;
     }
 
     #[\Override]
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
+        $bulkhead = ($this->choose)($request);
+
         try {
-            return $this->bulkhead->call(static fn(): ResponseInterface => $handler->handle($request));
+            return $bulkhead->call(static fn(): ResponseInterface => $handler->handle($request));
         } catch (BulkheadFullException) {
             return $this->responses
                 ->createResponse(503)

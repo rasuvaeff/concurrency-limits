@@ -31,7 +31,9 @@ final readonly class RedisAdaptiveStore implements AdaptiveStore
         redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
         local limit = tonumber(redis.call('HGET', KEYS[2], 'enforced')) or tonumber(ARGV[1])
         local live = redis.call('ZCARD', KEYS[1])
-        if live >= limit then
+        -- AdmissionRequest::allowed(): the caller's share of the limit, at least 1.
+        local share = limit * tonumber(ARGV[4])
+        if live >= math.max(1, (share - share % 100) / 100) then
             return {0, limit, 0}
         end
         redis.call('ZADD', KEYS[1], now + tonumber(ARGV[2]), ARGV[3])
@@ -114,21 +116,22 @@ final readonly class RedisAdaptiveStore implements AdaptiveStore
     }
 
     #[\Override]
-    public function acquire(string $name, int $initialLimit, Duration $lease): Admission
+    public function acquire(string $name, AdmissionRequest $request): Admission
     {
         $token = bin2hex(random_bytes(16));
         $reply = $this->list($this->runner->run(
             self::ACQUIRE,
             [$this->slotsKey($name), $this->stateKey($name)],
-            [$initialLimit, $lease->toMicros(), $token],
+            [$request->initialLimit, $request->lease->toMicros(), $token, $request->sharePercent],
         ));
         $limit = $this->positive($reply[1] ?? null);
+        $allowed = $request->allowed($limit);
 
         if ($this->flag($reply[0] ?? null)) {
-            return Admission::admitted(token: $token, limit: $limit, inflight: $this->positive($reply[2] ?? null));
+            return Admission::admitted(token: $token, limit: $limit, inflight: $this->positive($reply[2] ?? null), allowed: $allowed);
         }
 
-        return Admission::rejected(limit: $limit);
+        return Admission::rejected(limit: $limit, allowed: $allowed);
     }
 
     #[\Override]

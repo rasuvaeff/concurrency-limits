@@ -24,7 +24,8 @@
     },
     "require": {
         "php": "8.3 - 8.6",
-        "rasuvaeff/bulkhead": "^1.4",
+        "rasuvaeff/bulkhead": "^1.5",
+        "rasuvaeff/context": "^1.0",
         "rasuvaeff/duration": "^1.1"
     },
     "require-dev": {
@@ -38,7 +39,7 @@
         "psr/http-server-middleware": "^1.0",
         "rasuvaeff/property-testing-testo": "^1.0",
         "rasuvaeff/rector-named-literals": "^1.0",
-        "rasuvaeff/resilience": "^0.3",
+        "rasuvaeff/resilience": "^1.0",
         "rector/rector": "^2.9.2",
         "roave/backward-compatibility-check": "^8.0",
         "testo/bridge-infection": "^0.1.6",

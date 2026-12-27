@@ -11,6 +11,7 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use Rasuvaeff\ConcurrencyLimits\AdaptiveBulkhead;
+use Rasuvaeff\ConcurrencyLimits\AdmissionRequest;
 use Rasuvaeff\ConcurrencyLimits\AimdLimit;
 use Rasuvaeff\ConcurrencyLimits\InMemoryAdaptiveStore;
 use Rasuvaeff\ConcurrencyLimits\LoadSheddingMiddleware;
@@ -43,7 +44,7 @@ final class LoadSheddingMiddlewareTest
     public function answers503WithRetryAfterWhenFull(): void
     {
         $store = new InMemoryAdaptiveStore();
-        $store->acquire('http', 1, Duration::seconds(30));
+        $store->acquire('http', new AdmissionRequest(initialLimit: 1, lease: Duration::seconds(30)));
         $handler = $this->handler(static fn(): never => throw new \LogicException('must not run'));
 
         $response = $this->middleware($store, initialLimit: 1, retryAfter: 7)->process(new ServerRequest('GET', '/'), $handler);
@@ -55,12 +56,27 @@ final class LoadSheddingMiddlewareTest
     public function defaultRetryAfterIsOneSecond(): void
     {
         $store = new InMemoryAdaptiveStore();
-        $store->acquire('http', 1, Duration::seconds(30));
+        $store->acquire('http', new AdmissionRequest(initialLimit: 1, lease: Duration::seconds(30)));
         $middleware = new LoadSheddingMiddleware($this->bulkhead($store, 1), new Psr17Factory());
 
         $response = $middleware->process(new ServerRequest('GET', '/'), $this->handler(static fn(): ResponseInterface => new Response()));
 
         Assert::same($response->getHeaderLine('Retry-After'), '1');
+    }
+
+    public function aClosurePicksTheBulkheadPerRequest(): void
+    {
+        $store = new InMemoryAdaptiveStore();
+        $bulkhead = $this->bulkhead($store, 2);
+        $store->acquire('http', new AdmissionRequest(initialLimit: 2, lease: Duration::seconds(30)));
+        $middleware = new LoadSheddingMiddleware(
+            static fn(ServerRequestInterface $request): AdaptiveBulkhead => $request->getMethod() === 'GET' ? $bulkhead->withShare(percent: 50) : $bulkhead,
+            new Psr17Factory(),
+        );
+        $handler = $this->handler(static fn(): ResponseInterface => new Response());
+
+        Assert::same($middleware->process(new ServerRequest('GET', '/'), $handler)->getStatusCode(), 503);
+        Assert::same($middleware->process(new ServerRequest('POST', '/'), $handler)->getStatusCode(), 200);
     }
 
     public function handlerExceptionsPropagate(): void
@@ -75,7 +91,7 @@ final class LoadSheddingMiddlewareTest
     public function acceptsZeroRetryAfter(): void
     {
         $store = new InMemoryAdaptiveStore();
-        $store->acquire('http', 1, Duration::seconds(30));
+        $store->acquire('http', new AdmissionRequest(initialLimit: 1, lease: Duration::seconds(30)));
 
         $response = $this->middleware($store, initialLimit: 1, retryAfter: 0)
             ->process(new ServerRequest('GET', '/'), $this->handler(static fn(): ResponseInterface => new Response()));

@@ -7,14 +7,14 @@ description: >-
   concurrency-limits), shared per process (InMemoryAdaptiveStore), per host
   (ApcuAdaptiveStore) or per cluster (RedisAdaptiveStore), plus a PSR-15
   LoadSheddingMiddleware. Use when writing, reviewing or debugging adaptive
-  limiting, load shedding or BulkheadFullException handling in a project that
+  limiting, request priorities, load shedding or BulkheadFullException handling in a project that
   has this package installed.
 ---
 
 # rasuvaeff/concurrency-limits
 
-`AdaptiveBulkhead` implements `Rasuvaeff\Bulkhead\Bulkhead`: fast-fail
-admission under a limit that a `LimitAlgorithm` moves after every closed window
+`AdaptiveBulkhead` implements `Rasuvaeff\Bulkhead\Bulkhead`: admission (at once,
+or after a short wait) under a limit that a `LimitAlgorithm` moves after every closed window
 of samples. Namespace `Rasuvaeff\ConcurrencyLimits`. Status 0.x.
 
 ## Safety rules — verify these on every change
@@ -42,11 +42,19 @@ of samples. Namespace `Rasuvaeff\ConcurrencyLimits`. Status 0.x.
 
 6. **`name` must match `/^[A-Za-z0-9_.:-]+\z/`** — it becomes an APCu/Redis key.
 
+7. **`withShare(percent:)` is a ceiling, not a reservation.** Background calls
+   are shed first and may get nothing while important ones fill the limit. Keep
+   the share above 50, or the limit cannot grow on background load alone.
+
+8. **`WaitPolicy` blocks the PHP worker.** Keep `maxWait` short under PHP-FPM;
+   leave it out with `InMemoryAdaptiveStore` in a synchronous process, where
+   nobody can free a slot during the wait.
+
 ## Canonical usage
 
 ```php
 use Rasuvaeff\Bulkhead\BulkheadFullException;
-use Rasuvaeff\ConcurrencyLimits\{AdaptiveBulkhead, AimdLimit, ApcuAdaptiveStore};
+use Rasuvaeff\ConcurrencyLimits\{AdaptiveBulkhead, AimdLimit, ApcuAdaptiveStore, WaitPolicy};
 use Rasuvaeff\Duration\Duration;
 
 $bulkhead = new AdaptiveBulkhead(
@@ -55,12 +63,14 @@ $bulkhead = new AdaptiveBulkhead(
     store: new ApcuAdaptiveStore(),       // RedisAdaptiveStore(new PhpRedisScriptRunner($redis)) for a cluster
     lease: Duration::seconds(30),         // > longest call
     isDrop: static fn(\Throwable $e): bool => $e instanceof TimeoutException,
+    wait: new WaitPolicy(maxWait: Duration::millis(200)), // optional
 );
+$batch = $bulkhead->withShare(percent: 60); // same limit and slots, shed first
 
 try {
     $result = $bulkhead->call(static fn() => $client->charge($order));
 } catch (BulkheadFullException $e) {
-    // $e->maxConcurrent is the limit that was in force — degrade gracefully
+    // $e->maxConcurrent is the part of the limit this call could use — degrade gracefully
 }
 ```
 

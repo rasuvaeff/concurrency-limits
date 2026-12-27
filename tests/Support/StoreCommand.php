@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Rasuvaeff\ConcurrencyLimits\Tests\Support;
 
 use Rasuvaeff\ConcurrencyLimits\Admission;
+use Rasuvaeff\ConcurrencyLimits\AdmissionRequest;
 use Rasuvaeff\ConcurrencyLimits\ClosedWindow;
 use Rasuvaeff\ConcurrencyLimits\EstimateSnapshot;
 use Rasuvaeff\ConcurrencyLimits\LimitEstimate;
@@ -25,12 +26,14 @@ final readonly class StoreCommand implements Command
 {
     /**
      * @param int $value Acquire: lease µs; Release: slot pick; Advance: µs; Publish: new limit
+     * @param int $share Acquire: share percent
      * @param ?bool $flag Release: null = no sample, else dropped; Publish: true = stale version
      */
     public function __construct(
         public StoreAction $action,
         public int $value,
         public ?bool $flag = null,
+        public int $share = 100,
     ) {}
 
     #[\Override]
@@ -54,7 +57,7 @@ final readonly class StoreCommand implements Command
         switch ($this->action) {
             case StoreAction::Acquire:
                 $live = $model->live();
-                if (\count($live) >= $model->enforced()) {
+                if (\count($live) >= $this->allowed($model)) {
                     return $model->with(slots: $live);
                 }
                 $live[$model->nextHandle] = $model->now + $this->value;
@@ -93,7 +96,7 @@ final readonly class StoreCommand implements Command
 
         switch ($this->action) {
             case StoreAction::Acquire:
-                $admission = $store->acquire($name, StoreModel::INITIAL_LIMIT, Duration::micros($this->value));
+                $admission = $store->acquire($name, new AdmissionRequest(initialLimit: StoreModel::INITIAL_LIMIT, lease: Duration::micros($this->value), sharePercent: $this->share));
                 if ($admission->token !== null) {
                     $system->tokens[$model->nextHandle] = $admission->token;
                 }
@@ -134,10 +137,11 @@ final readonly class StoreCommand implements Command
         switch ($this->action) {
             case StoreAction::Acquire:
                 \assert(\is_array($result) && $result[0] instanceof Admission);
-                $admitted = \count($model->live()) < $model->enforced();
+                $admitted = \count($model->live()) < $this->allowed($model);
 
                 return ($result[0]->token !== null) === $admitted
                     && $result[0]->limit === $model->enforced()
+                    && $result[0]->allowed === $this->allowed($model)
                     && $result[0]->inflight === ($admitted ? \count($model->live()) + 1 : 0)
                     && $result[1] === \count($next->live());
 
@@ -169,7 +173,21 @@ final readonly class StoreCommand implements Command
     #[\Override]
     public function __toString(): string
     {
-        return \sprintf('%s(%d%s)', $this->action->name, $this->value, $this->flag === null ? '' : ($this->flag ? ', yes' : ', no'));
+        return \sprintf('%s(%d%s%s)', $this->action->name, $this->value, $this->share === 100 ? '' : ', ' . $this->share . '%', $this->flag === null ? '' : ($this->flag ? ', yes' : ', no'));
+    }
+
+    /**
+     * Counted up rather than divided, so the model does not repeat the formula
+     * under test.
+     */
+    private function allowed(StoreModel $model): int
+    {
+        $allowed = 1;
+        while (($allowed + 1) * 100 <= $model->enforced() * $this->share) {
+            ++$allowed;
+        }
+
+        return $allowed;
     }
 
     private function handle(StoreModel $model): int

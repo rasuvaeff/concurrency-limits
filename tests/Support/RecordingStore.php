@@ -6,6 +6,7 @@ namespace Rasuvaeff\ConcurrencyLimits\Tests\Support;
 
 use Rasuvaeff\ConcurrencyLimits\AdaptiveStore;
 use Rasuvaeff\ConcurrencyLimits\Admission;
+use Rasuvaeff\ConcurrencyLimits\AdmissionRequest;
 use Rasuvaeff\ConcurrencyLimits\ClosedWindow;
 use Rasuvaeff\ConcurrencyLimits\EstimateSnapshot;
 use Rasuvaeff\ConcurrencyLimits\InMemoryAdaptiveStore;
@@ -42,13 +43,13 @@ final class RecordingStore implements AdaptiveStore
      */
     public function hold(string $name = 'svc', int $initialLimit = 100): void
     {
-        $this->inner->acquire(name: $name, initialLimit: $initialLimit, lease: Duration::seconds(1000));
+        $this->inner->acquire(name: $name, request: new AdmissionRequest(initialLimit: $initialLimit, lease: Duration::seconds(1000)));
     }
 
     #[\Override]
-    public function acquire(string $name, int $initialLimit, Duration $lease): Admission
+    public function acquire(string $name, AdmissionRequest $request): Admission
     {
-        return $this->inner->acquire(name: $name, initialLimit: $initialLimit, lease: $lease);
+        return $this->inner->acquire(name: $name, request: $request);
     }
 
     #[\Override]
