@@ -6,6 +6,7 @@ namespace Rasuvaeff\ConcurrencyLimits\Tests;
 
 use Rasuvaeff\ConcurrencyLimits\AdaptiveStore;
 use Rasuvaeff\ConcurrencyLimits\Admission;
+use Rasuvaeff\ConcurrencyLimits\ClosedWindow;
 use Rasuvaeff\ConcurrencyLimits\InMemoryAdaptiveStore;
 use Rasuvaeff\ConcurrencyLimits\Internal\StoreRecord;
 use Rasuvaeff\ConcurrencyLimits\Sample;
@@ -64,7 +65,7 @@ final class InMemoryAdaptiveStoreTest
         Assert::null($this->releaseWith($this->store, new Sample(rttMicros: 1, inflight: 1), $policy));
 
         $this->clock->advance(1);
-        Assert::true($this->releaseWith($this->store, new Sample(rttMicros: 1, inflight: 1), $policy) !== null);
+        Assert::instanceOf($this->releaseWith($this->store, new Sample(rttMicros: 1, inflight: 1), $policy), ClosedWindow::class);
     }
 
     public function defaultClockIsMonotonicMicroseconds(): void
