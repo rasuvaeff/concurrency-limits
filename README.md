@@ -212,7 +212,7 @@ window until `inflight < limit / 2` — about twice the demand, capped by
 | `InMemoryAdaptiveStore` | `clock` | `hrtime()` | window time and leases; pass the bulkhead's fake clock in tests |
 | `ApcuAdaptiveStore` | `keyPrefix` | `concurrency-limits:` | |
 | | `lockMaxAttempts` / `lockRetryMicros` | 100 / 1000 | ~100 ms spin budget, as `ApcuBulkheadStore` |
-| | `stateTtl` | 1 day | ≥ 1 s; an idle name forgets its limit after it |
+| | `stateTtl` | 1 day | ≥ 1 s; an idle name forgets its limit after it; an entry with running calls lives at least until their leases end |
 | `RedisAdaptiveStore` | `keyPrefix` | `concurrency-limits:` | |
 | | `stateTtl` | 1 day | ≥ 1 ms |
 | `LoadSheddingMiddleware` | `retryAfterSeconds` | 1 | ≥ 0 |
@@ -286,7 +286,10 @@ whether they signal overload. Any `Bulkhead` works, not only the adaptive one.
   `RedisAdaptiveStore` (per cluster).
 - **Stores fail closed.** A busy APCu lock rejects the call (and a release under
   a busy lock drops its sample; the slot expires with its lease). Redis errors
-  propagate from `call()` — wrap the bulkhead if you prefer to fail open.
+  propagate from `call()`. They can come after the callback has run, when the
+  slot is freed or the limit is published: a wrapper that fails open by calling
+  again would run the callback twice. When the callback threw, its exception
+  goes out and the store's one is in `getPrevious()`.
 - **Redis window time is Redis `TIME`** (wall clock): a clock step on the Redis
   host can close a window early or late. Round trips are always measured in
   PHP with `hrtime()`.

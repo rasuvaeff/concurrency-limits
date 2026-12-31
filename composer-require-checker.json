@@ -6,6 +6,7 @@
         "apcu_fetch",
         "apcu_store",
         "Predis\\ClientInterface",
+        "Predis\\Response\\ErrorInterface",
         "Predis\\Response\\ServerException",
         "Psr\\Http\\Message\\ResponseFactoryInterface",
         "Psr\\Http\\Message\\ResponseInterface",

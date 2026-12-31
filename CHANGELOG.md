@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.1 — 2026-12-31
+
+- **Fixed:** the exception of the callback goes out even if the slot cannot be released; the failure of the store is in `getPrevious()`. It used to replace the exception without a trace (#10).
+- **Fixed:** a throwing `isDrop` no longer keeps the slot until the lease ends and no longer hides the exception of the callback (#10).
+- **Fixed:** `PhpRedisScriptRunner` clears the last error of the client before its script. An old error of the application on the same client made the call throw and kept its slot, or lost the result of the callback (#10).
+- **Fixed:** `PredisScriptRunner` works with a client that has `exceptions => false`; every call used to throw (#10).
+- **Fixed:** `ApcuAdaptiveStore` keeps running calls until their leases end, even with a shorter `stateTtl` (#10).
+- Documentation: a store failure can come after the callback has run.
+
 ## 0.2.0 — 2026-12-27
 
 ### Breaking

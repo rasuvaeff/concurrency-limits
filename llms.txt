@@ -13,7 +13,7 @@ composer require rasuvaeff/concurrency-limits
 - `AdaptiveBulkhead` implements `Rasuvaeff\Bulkhead\Bulkhead`, throws `Rasuvaeff\Bulkhead\BulkheadFullException` when full: at once, or after `WaitPolicy::$maxWait`. Implements `ContextAwareBulkhead`: `withContext()` caps the wait by the budget, a terminated context throws `ContextExpiredException`/`ContextCancelledException`. Works in `rasuvaeff/resilience` `Pipeline::bulkhead()`.
 - Slots, the open window and the estimate of a name live together in an `AdaptiveStore`: `InMemoryAdaptiveStore` (per process — does NOT adapt under PHP-FPM), `ApcuAdaptiveStore` (per host, FPM), `RedisAdaptiveStore` (per cluster, 2 round trips per call + 1 per closed window).
 - Window time is the store's clock (Redis `TIME` for Redis); round trips are `hrtime()` in PHP. In tests pass the same fake clock to `InMemoryAdaptiveStore(clock:)` and `AdaptiveBulkhead(clock:)`.
-- Stores fail closed: busy APCu lock → rejected; Redis error → exception from `call()`.
+- Stores fail closed: busy APCu lock → rejected; Redis error → exception from `call()`, possibly after the callback has run (do not call again blindly). A callback's own exception always wins; the store's one is its `getPrevious()`.
 - Samples: success → not dropped; exception accepted by `isDrop` → dropped; other exception → no sample (unless the call outlived its lease); call longer than `lease` → dropped with real round trip; rejected call → no sample.
 - The limit only learns from admitted calls: keep `minLimit` above the number of slots long-running calls keep held, or the limiter can starve.
 - `AimdLimit::timeout` is required (latency budget). Defaults: initial 20, min 1, max 200, backoffRatio 0.9 in [0.5, 1).

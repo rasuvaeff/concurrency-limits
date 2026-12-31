@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Rasuvaeff\ConcurrencyLimits\Tests\Redis;
 
+use Predis\Response\Error;
 use Predis\Response\ServerException;
 use Rasuvaeff\ConcurrencyLimits\Redis\PredisScriptRunner;
 use Rasuvaeff\ConcurrencyLimits\Tests\Support\RecordingPredisClient;
@@ -47,6 +48,31 @@ final class PredisScriptRunnerTest
             Assert::true(actual: false, message: 'error swallowed');
         } catch (ServerException $e) {
             Assert::same($e, $error);
+        }
+
+        Assert::same(\count($client->sent), 1);
+    }
+
+    /**
+     * A client with `exceptions => false` returns errors instead of throwing.
+     */
+    public function aReturnedNoScriptErrorFallsBackToEval(): void
+    {
+        $client = $this->client([new Error('NOSCRIPT No matching script'), 'ok']);
+
+        Assert::same((new PredisScriptRunner($client))->run('return 1', ['k'], [5]), 'ok');
+        Assert::same($client->sent[1], ['EVAL', ['return 1', 1, 'k', 5]]);
+    }
+
+    public function aReturnedErrorIsThrownWithoutRerun(): void
+    {
+        $client = $this->client([new Error('ERR boom'), 'never']);
+
+        try {
+            (new PredisScriptRunner($client))->run('return 1', [], []);
+            Assert::true(actual: false, message: 'error swallowed');
+        } catch (ServerException $e) {
+            Assert::same($e->getMessage(), 'ERR boom');
         }
 
         Assert::same(\count($client->sent), 1);

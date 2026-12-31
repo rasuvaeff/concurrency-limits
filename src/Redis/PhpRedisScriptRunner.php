@@ -21,6 +21,8 @@ final readonly class PhpRedisScriptRunner implements RedisScriptRunner
     {
         $packed = [...$keys, ...$args];
         $numKeys = \count($keys);
+        // phpredis keeps the last error of any command until it is cleared
+        $this->client->clearLastError();
 
         return $this->checked(
             $this->client->evalsha(sha1($script), $packed, $numKeys),
