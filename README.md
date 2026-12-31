@@ -290,6 +290,11 @@ whether they signal overload. Any `Bulkhead` works, not only the adaptive one.
   slot is freed or the limit is published: a wrapper that fails open by calling
   again would run the callback twice. When the callback threw, its exception
   goes out and the store's one is in `getPrevious()`.
+- **Slots and the limit live only in the store.** If Redis restarts without
+  persistence, fails over before replication, or evicts the keys, the calls
+  already running are forgotten, and new ones are admitted on top of them from
+  the initial limit. The same happens in APCu when PHP-FPM restarts or the cache
+  is cleared.
 - **Redis window time is Redis `TIME`** (wall clock): a clock step on the Redis
   host can close a window early or late. Round trips are always measured in
   PHP with `hrtime()`.
