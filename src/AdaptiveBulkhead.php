@@ -145,9 +145,19 @@ final class AdaptiveBulkhead implements ContextAwareBulkhead
         try {
             $result = $callback();
         } catch (\Throwable $e) {
-            $this->finish(token: $token, startedAt: $startedAt, inflight: $inflight, dropped: ($this->isDrop)($e) ? true : null);
+            // The exception of the callback goes out whatever fails below; PHP
+            // chains that failure to it. The slot is freed even if isDrop throws.
+            $dropped = null;
 
-            throw $e;
+            try {
+                $dropped = ($this->isDrop)($e) ? true : null;
+            } finally {
+                try {
+                    $this->finish(token: $token, startedAt: $startedAt, inflight: $inflight, dropped: $dropped);
+                } finally {
+                    throw $e;
+                }
+            }
         }
 
         $this->finish(token: $token, startedAt: $startedAt, inflight: $inflight, dropped: false);

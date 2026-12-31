@@ -150,7 +150,17 @@ final readonly class ApcuAdaptiveStore implements AdaptiveStore
 
     private function write(string $name, StoreRecord $record): void
     {
-        apcu_store($this->keyPrefix . 'state:' . $name, $record, $this->ttlSeconds);
+        apcu_store($this->keyPrefix . 'state:' . $name, $record, $this->ttlFor($record));
+    }
+
+    /**
+     * The record holds the slots too: it must outlive the longest lease.
+     */
+    private function ttlFor(StoreRecord $record): int
+    {
+        $left = $record->slots === [] ? 0 : max($record->slots) - ($this->clock)();
+
+        return max($this->ttlSeconds, intdiv(max(0, $left), 1_000_000) + 1);
     }
 
     private function lock(string $name): bool

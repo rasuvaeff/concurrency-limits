@@ -52,6 +52,23 @@ final class PhpRedisAdaptiveStoreIntegrationTest
         Assert::null($this->client->getLastError());
     }
 
+    public function anOldErrorOfTheApplicationIsNotTakenForOurs(): void
+    {
+        $key = 'it:text:' . bin2hex(random_bytes(6));
+        $this->client->set($key, 'abc', 10);
+        $this->client->incr($key);
+        Assert::true($this->client->getLastError() !== null);
+
+        Assert::same((new PhpRedisScriptRunner($this->client))->run('return 1', [], []), 1);
+
+        $counter = 'it:counter:' . bin2hex(random_bytes(6));
+        $script = "return redis.call('INCR', KEYS[1])";
+        (new PhpRedisScriptRunner($this->client))->run($script, [$counter], []);
+        $this->client->evalsha(sha1('never loaded'));
+        Assert::same((new PhpRedisScriptRunner($this->client))->run($script, [$counter], []), 2);
+        $this->client->del($counter);
+    }
+
     public function scriptErrorsSurfaceAndAreCleared(): void
     {
         try {

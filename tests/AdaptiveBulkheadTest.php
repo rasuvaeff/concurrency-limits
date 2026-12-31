@@ -9,6 +9,7 @@ use Rasuvaeff\ConcurrencyLimits\AdaptiveBulkhead;
 use Rasuvaeff\ConcurrencyLimits\AimdLimit;
 use Rasuvaeff\ConcurrencyLimits\LimitEstimate;
 use Rasuvaeff\ConcurrencyLimits\Sample;
+use Rasuvaeff\ConcurrencyLimits\Tests\Support\FailingReleaseStore;
 use Rasuvaeff\ConcurrencyLimits\Tests\Support\FakeClock;
 use Rasuvaeff\ConcurrencyLimits\Tests\Support\RecordingObserver;
 use Rasuvaeff\ConcurrencyLimits\Tests\Support\RecordingStore;
@@ -103,6 +104,39 @@ final class AdaptiveBulkheadTest
             Assert::same($e->getMessage(), 'boom');
         }
 
+        Assert::same($this->store->activeCount('svc'), 0);
+    }
+
+    public function theExceptionOfTheCallbackSurvivesAFailedRelease(): void
+    {
+        $bulkhead = new AdaptiveBulkhead(name: 'svc', algorithm: new AimdLimit(timeout: Duration::seconds(5), initialLimit: 2), store: new FailingReleaseStore($this->store), lease: Duration::micros(self::LEASE_MICROS), clock: $this->clock->now(...));
+        $declined = new \DomainException('card declined');
+        $thrown = null;
+
+        try {
+            $bulkhead->call(static fn(): never => throw $declined);
+        } catch (\Throwable $e) {
+            $thrown = $e;
+        }
+
+        Assert::same($thrown, $declined);
+        Assert::same($thrown?->getPrevious()?->getMessage(), 'connection lost');
+    }
+
+    public function aThrowingIsDropNeitherLeaksTheSlotNorHidesTheException(): void
+    {
+        $bulkhead = new AdaptiveBulkhead(name: 'svc', algorithm: new AimdLimit(timeout: Duration::seconds(5), initialLimit: 2), store: $this->store, lease: Duration::micros(self::LEASE_MICROS), isDrop: static fn(\RuntimeException $e): bool => true, clock: $this->clock->now(...));
+        $declined = new \DomainException('card declined');
+        $thrown = null;
+
+        try {
+            $bulkhead->call(static fn(): never => throw $declined);
+        } catch (\Throwable $e) {
+            $thrown = $e;
+        }
+
+        Assert::same($thrown, $declined);
+        Assert::instanceOf($thrown?->getPrevious(), \TypeError::class);
         Assert::same($this->store->activeCount('svc'), 0);
     }
 

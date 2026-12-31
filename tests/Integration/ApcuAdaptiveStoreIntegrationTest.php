@@ -101,6 +101,16 @@ final class ApcuAdaptiveStoreIntegrationTest
      * Eight workers hammer one name: the limit is never exceeded, no sample is
      * lost and every full window is claimed exactly once.
      */
+    public function aRunningCallOutlivesTheStateTtl(): void
+    {
+        $store = new ApcuAdaptiveStore(keyPrefix: 'it:', stateTtl: Duration::seconds(1), clock: $this->clock->now(...));
+        $request = new AdmissionRequest(initialLimit: 1, lease: Duration::seconds(30));
+        Assert::notNull($store->acquire('svc', $request)->token);
+
+        // a whole second above the lease, so that the entry never goes first
+        Assert::same(apcu_key_info('it:state:svc')['ttl'] ?? 0, 31);
+    }
+
     public function workersShareSlotsAndWindowsAtomically(): void
     {
         // A generous spin budget: a release that gives up on the lock drops its
