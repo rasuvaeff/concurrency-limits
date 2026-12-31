@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Fixed:** `PhpRedisScriptRunner` clears the last error of the client before its script. An old error of the application on the same client made the call throw and kept its slot, or lost the result of the callback (#10).
 - **Fixed:** `PredisScriptRunner` works with a client that has `exceptions => false`; every call used to throw (#10).
 - **Fixed:** `ApcuAdaptiveStore` keeps running calls until their leases end, even with a shorter `stateTtl` (#10).
-- Documentation: a store failure can come after the callback has run.
+- Documentation: a store failure can come after the callback has run; when slots and the limit are lost with the store.
 
 ## 0.2.0 — 2026-12-27
 
